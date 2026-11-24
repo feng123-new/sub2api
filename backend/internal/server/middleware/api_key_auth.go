@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -18,6 +19,8 @@ import (
 )
 
 const maxAPIKeyAuthorizationHeaderBytes = service.MaxAPIKeyCredentialBytes + 128
+
+var requiredUserHeader = http.CanonicalHeaderKey("X-Sub2API-Required-User")
 
 // statusClientClosedRequest 非标准状态码 499：客户端在响应前断开。
 const statusClientClosedRequest = 499
@@ -171,6 +174,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if abortIfAPIKeyGroupNotAllowed(c, apiKey) {
 			return
 		}
+		if !matchesRequiredUser(c.Request.Header, apiKey.User.ID) {
+			AbortWithError(c, http.StatusForbidden, "ACCESS_DENIED", "Access denied")
+			return
+		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		c.Request = c.Request.WithContext(ctx)
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
@@ -293,6 +300,15 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		c.Next()
 	}
+}
+
+// The proxy may constrain an authenticated owner, but it never supplies the identity.
+func matchesRequiredUser(header http.Header, userID int64) bool {
+	values, present := header[requiredUserHeader]
+	if !present {
+		return true
+	}
+	return len(values) == 1 && userID > 0 && values[0] == strconv.FormatInt(userID, 10)
 }
 
 func apiKeyHeadersTooLarge(c *gin.Context) bool {

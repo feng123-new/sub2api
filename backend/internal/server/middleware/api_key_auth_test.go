@@ -21,6 +21,89 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAPIKeyAuthRequiredUser(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	for _, variant := range []struct {
+		name string
+		auth func(*service.APIKeyService, *service.SubscriptionService, *config.Config) gin.HandlerFunc
+	}{
+		{"normal", apiKeyAuthWithSubscription},
+		{"google", APIKeyAuthWithSubscriptionGoogle},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			var ownerID, dispatchedID int64
+			svc := newTestAPIKeyService(fakeAPIKeyRepo{getByKey: func(_ context.Context, key string) (*service.APIKey, error) {
+				user := &service.User{ID: ownerID, Status: service.StatusActive, Balance: 1}
+				switch key {
+				case "test-key":
+				case "inactive-key":
+					user.Status = service.StatusDisabled
+				default:
+					return nil, service.ErrAPIKeyNotFound
+				}
+				return &service.APIKey{ID: 7, UserID: user.ID, User: user, Status: service.StatusActive}, nil
+			}})
+			r := gin.New()
+			r.GET("/test", variant.auth(svc, nil, cfg), func(c *gin.Context) {
+				subject, _ := GetAuthSubjectFromContext(c)
+				dispatchedID = subject.UserID
+				c.Status(http.StatusOK)
+			})
+			for _, tc := range []struct {
+				name, key string
+				owner     int64
+				values    []string
+				want      int
+			}{
+				{"absent", "test-key", 2, nil, 200},
+				{"matching", "test-key", 1, []string{"1"}, 200},
+				{"same raw key now owned by another user", "test-key", 2, []string{"1"}, 403},
+				{"matching another ID", "test-key", 2, []string{"2"}, 200},
+				{"empty", "test-key", 1, []string{""}, 403},
+				{"not an integer", "test-key", 1, []string{"one"}, 403},
+				{"leading zero", "test-key", 1, []string{"01"}, 403},
+				{"signed", "test-key", 1, []string{"+1"}, 403},
+				{"comma list", "test-key", 1, []string{"1, 1"}, 403},
+				{"duplicate", "test-key", 1, []string{"1", "1"}, 403},
+				{"conflicting duplicate", "test-key", 1, []string{"1", "2"}, 403},
+				{"header alone", "", 1, []string{"1"}, 401},
+				{"invalid key", "unknown", 1, []string{"1"}, 401},
+				{"inactive user before constraint", "inactive-key", 2, []string{"1"}, 401},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ownerID, dispatchedID = tc.owner, 0
+					req := httptest.NewRequest(http.MethodGet, "/test", nil)
+					if tc.key != "" {
+						req.Header.Set("x-api-key", tc.key)
+					}
+					for _, value := range tc.values {
+						req.Header.Add("X-Sub2API-Required-User", value)
+					}
+					w := httptest.NewRecorder()
+					r.ServeHTTP(w, req)
+					require.Equal(t, tc.want, w.Code)
+					if tc.want == http.StatusOK {
+						require.Equal(t, tc.owner, dispatchedID)
+						return
+					}
+					require.Zero(t, dispatchedID)
+					if tc.want == http.StatusForbidden {
+						if variant.name == "google" {
+							var resp googleErrorResponse
+							require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+							require.Equal(t, http.StatusForbidden, resp.Error.Code)
+							require.Equal(t, "PERMISSION_DENIED", resp.Error.Status)
+						} else {
+							requireAPIKeyAuthError(t, w, "ACCESS_DENIED", "Access denied")
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestAPIKeyAuthRejectsOversizedCredentialsBeforeLookup(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var calls atomic.Int32
