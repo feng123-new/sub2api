@@ -337,7 +337,7 @@ func (a *grokStreamingHedgeAttempt) acquire() grokStreamingHedgeAcquisition {
 		}
 		if a.openAIBeta != "" {
 			upstreamReq.Header.Set("OpenAI-Beta", a.openAIBeta)
-			a.account.ApplyHeaderOverrides(upstreamReq.Header)
+			a.account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
 		}
 		resp, err = a.service.httpUpstream.Do(upstreamReq, a.proxyURL, a.account.ID, a.account.Concurrency)
 		if err != nil {
