@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // Forward forwards request to OpenAI API
@@ -105,6 +106,28 @@ func (s *OpenAIGatewayService) forward(
 			},
 		})
 		return nil, errors.New("codex_cli_only restriction: only codex official clients are allowed")
+	}
+
+	if account.IsOpenAIOAuthLike() && wsDecision.Transport == OpenAIUpstreamTransportHTTPSSE {
+		generate := gjson.Get(openAIWSPayloadStringView(body), "generate")
+		if generate.Exists() {
+			if generate.Type != gjson.True {
+				message := "generate must be a boolean"
+				if generate.Type == gjson.False {
+					message = "generate=false requires the Responses WebSocket API"
+				}
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+					"type": "invalid_request_error", "message": message, "param": "generate",
+				}})
+				return nil, errors.New(message)
+			}
+			// HTTP generates a response by default and has no prewarm flag.
+			normalized, err := sjson.DeleteBytes(body, "generate")
+			if err != nil {
+				return nil, fmt.Errorf("remove generate from HTTP Responses body: %w", err)
+			}
+			body = normalized
+		}
 	}
 
 	normalizedBody, normalized, err := normalizeOpenAICodexCompactReasoningEffortForAccount(c, account, body)
