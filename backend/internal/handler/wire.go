@@ -122,6 +122,7 @@ func ProvideGatewayHandler(
 	coordinator *securityaudit.Coordinator,
 	generatedImages *service.GeneratedImageService,
 	geminiCachedContentService *service.GeminiCachedContentService,
+	openAIHandler *OpenAIGatewayHandler,
 ) *GatewayHandler {
 	geminiCompatService.SetGeneratedImageService(generatedImages)
 	antigravityGatewayService.SetGeneratedImageService(generatedImages)
@@ -130,6 +131,7 @@ func ProvideGatewayHandler(
 		errorPassthroughService, contentModerationService, userMsgQueueService, cfg, settingService)
 	h.securityAuditCoordinator = coordinator
 	h.geminiCachedContentService = geminiCachedContentService
+	h.openAIHandler = openAIHandler
 	return h
 }
 
