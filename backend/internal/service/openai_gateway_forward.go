@@ -116,9 +116,7 @@ func (s *OpenAIGatewayService) forward(
 				if generate.Type == gjson.False {
 					message = "generate=false requires the Responses WebSocket API"
 				}
-				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
-					"type": "invalid_request_error", "message": message, "param": "generate",
-				}})
+				writeServiceLocalInvalidRequestResponse(c, message)
 				return nil, errors.New(message)
 			}
 			// HTTP generates a response by default and has no prewarm flag.

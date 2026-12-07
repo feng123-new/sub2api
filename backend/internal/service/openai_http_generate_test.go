@@ -45,6 +45,9 @@ func TestOpenAIForward_HTTPGenerate(t *testing.T) {
 				require.Error(t, err)
 				require.Nil(t, result)
 				require.Empty(t, upstream.requests)
+				if tc.generate == `false` || tc.generate == `"true"` {
+					require.True(t, IsResponseCommitted(c))
+				}
 				return
 			}
 			require.NoError(t, err)
