@@ -167,32 +167,38 @@ func TestOpenAIGatewayService_WSRejectsDuplicateImagePolicyKeys(t *testing.T) {
 		mode        string
 		first       string
 		followup    string
+		wantReason  string
 		wantWrites  int
 		firstEvents [][]byte
 		readDelays  []time.Duration
 	}{
 		{
-			name:  "pooled duplicate model",
-			mode:  OpenAIWSIngressModeCtxPool,
-			first: `{"type":"response.create","model":"gpt-image-2","model":"gpt-5.5","input":"write code"}`,
+			name:       "pooled duplicate model",
+			mode:       OpenAIWSIngressModeCtxPool,
+			wantReason: `websocket request payload declares field "model" more than once`,
+			first:      `{"type":"response.create","model":"gpt-image-2","model":"gpt-5.5","input":"write code"}`,
 		},
 		{
-			name:  "passthrough duplicate tools",
-			mode:  OpenAIWSIngressModePassthrough,
-			first: `{"type":"response.create","model":"gpt-5.5","tools":[{"type":"image_generation"}],"tools":[{"type":"function","name":"lookup"}],"input":"write code","tool_choice":"auto"}`,
+			name:       "passthrough duplicate tools",
+			wantReason: "invalid websocket request payload",
+			mode:       OpenAIWSIngressModePassthrough,
+			first:      `{"type":"response.create","model":"gpt-5.5","tools":[{"type":"image_generation"}],"tools":[{"type":"function","name":"lookup"}],"input":"write code","tool_choice":"auto"}`,
 		},
 		{
-			name:  "pooled duplicate nested tool name",
-			mode:  OpenAIWSIngressModeCtxPool,
-			first: `{"type":"response.create","model":"gpt-5.5","tools":[{"type":"function","name":"lookup","name":"image_gen.imagegen"}],"input":"write code"}`,
+			name:       "pooled duplicate nested tool name",
+			wantReason: `websocket request payload declares field "tools[0].name" more than once`,
+			mode:       OpenAIWSIngressModeCtxPool,
+			first:      `{"type":"response.create","model":"gpt-5.5","tools":[{"type":"function","name":"lookup","name":"image_gen.imagegen"}],"input":"write code"}`,
 		},
 		{
-			name:  "passthrough duplicate nested additional tool name",
-			mode:  OpenAIWSIngressModePassthrough,
-			first: `{"type":"response.create","model":"gpt-5.5","input":[{"type":"additional_tools","tools":[{"type":"namespace","name":"code_tools","name":"image_gen"}]}]}`,
+			name:       "passthrough duplicate nested additional tool name",
+			wantReason: "invalid websocket request payload",
+			mode:       OpenAIWSIngressModePassthrough,
+			first:      `{"type":"response.create","model":"gpt-5.5","input":[{"type":"additional_tools","tools":[{"type":"namespace","name":"code_tools","name":"image_gen"}]}]}`,
 		},
 		{
 			name:       "pooled followup duplicate tool choice name",
+			wantReason: `websocket request payload declares field "tool_choice.name" more than once`,
 			mode:       OpenAIWSIngressModeCtxPool,
 			first:      `{"type":"response.create","model":"gpt-5.5","input":"write code"}`,
 			followup:   `{"type":"response.create","previous_response_id":"resp_duplicate_policy","tool_choice":{"type":"function","name":"lookup","name":"image_gen.imagegen"},"input":"continue"}`,
@@ -203,6 +209,7 @@ func TestOpenAIGatewayService_WSRejectsDuplicateImagePolicyKeys(t *testing.T) {
 		},
 		{
 			name:       "passthrough followup duplicate namespace child name",
+			wantReason: `websocket request payload declares field "tools[0].tools[0].name" more than once`,
 			mode:       OpenAIWSIngressModePassthrough,
 			first:      `{"type":"response.create","model":"gpt-5.5","input":"write code"}`,
 			followup:   `{"type":"response.create","previous_response_id":"resp_duplicate_policy","tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"lookup","name":"imagegen"}]}],"input":"continue"}`,
@@ -235,7 +242,10 @@ func TestOpenAIGatewayService_WSRejectsDuplicateImagePolicyKeys(t *testing.T) {
 			var closeErr *OpenAIWSClientCloseError
 			require.ErrorAs(t, serverErr, &closeErr)
 			require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
-			require.Equal(t, "invalid websocket request payload", closeErr.Reason())
+			require.Equal(t, tt.wantReason, closeErr.Reason())
+			var clientClose coderws.CloseError
+			require.ErrorAs(t, readErr, &clientClose)
+			require.Equal(t, tt.wantReason, clientClose.Reason)
 			require.Len(t, session.upstreamWrites(), tt.wantWrites)
 		})
 	}
