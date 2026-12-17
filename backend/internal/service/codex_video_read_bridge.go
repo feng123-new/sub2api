@@ -538,7 +538,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		return nil, s.writeOpenAIVideoLocalError(c, http.StatusBadGateway, "upstream_error", "Video upstream client is not configured", errors.New("httpUpstream is nil"))
 	}
 
-	if _, err := s.prepareCodexAccountIdentitySource(ctx, c, account); err != nil {
+	if _, err := s.prepareCodexAccountIdentitySource(ctx, c, account, body); err != nil {
 		return nil, err
 	}
 	restrictionResult := s.detectCodexClientRestriction(c, account, body)
