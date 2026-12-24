@@ -17,6 +17,10 @@
             @create="showCreate = true"
           >
             <template #after>
+              <button type="button" class="btn btn-secondary" @click="showRouteObservations = true">
+                <Icon name="chart" size="sm" class="mr-1.5" />
+                {{ t('admin.accounts.codexRoute.title') }}
+              </button>
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef">
                 <button
@@ -305,12 +309,17 @@
             </div>
           </template>
           <template #cell-codex_ticket="{ row }">
-            <div v-if="row.platform === 'openai' && (row.type === 'oauth' || row.type === 'setup-token')" class="flex min-w-36 flex-col gap-1">
-              <button v-for="model in ['gpt-6-astra', 'gpt-5.6-sol']" :key="model" type="button" class="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs transition-colors hover:bg-primary-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:hover:bg-primary-900/20" @click="ticketAccount = row; ticketModel = model">
-                <span class="font-medium text-gray-700 dark:text-gray-200">{{ model === 'gpt-6-astra' ? '6 Astra' : '5.6 Sol' }}</span>
-                <span :class="isCodexTicketHarvestEnabled(row, model) ? codexTicketCurrentClass(getCodexTicket(row, model)) : 'text-gray-500 dark:text-gray-400'">
-                  {{ !isCodexTicketHarvestEnabled(row, model) ? t('admin.accounts.codexTicket.inactive') : t(`admin.accounts.codexTicket.currentState.${codexTicketCurrentState(getCodexTicket(row, model))}`) }}
-                </span>
+            <div v-if="row.platform === 'openai' && (row.type === 'oauth' || row.type === 'setup-token')" class="flex flex-col items-start gap-1">
+              <button
+                v-for="model in ['gpt-6-astra', 'gpt-5.6-sol']"
+                :key="model"
+                type="button"
+                class="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-medium text-primary-700 hover:bg-primary-50 focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-primary-300 dark:hover:bg-primary-900/20"
+                :aria-label="`${t('admin.accounts.codexTicket.title')} · ${row.name} · ${model}`"
+                @click="ticketAccount = row; ticketModel = model"
+              >
+                <Icon name="clock" size="sm" />
+                {{ model === 'gpt-6-astra' ? '6 Astra' : '5.6 Sol' }}
               </button>
             </div>
             <span v-else class="text-gray-400">—</span>
@@ -481,7 +490,8 @@
     </TablePageLayout>
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
     <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :groups="groups" @close="showEdit = false" @updated="handleAccountUpdated" />
-    <CodexTicketDialog :show="!!ticketAccount" :account="ticketAccount" :model="ticketModel" @close="ticketAccount = null" @refreshed="reload" />
+    <CodexRouteObservationsDialog :show="showRouteObservations" @close="showRouteObservations = false" />
+    <CodexTicketDialog :show="!!ticketAccount" :account="ticketAccount" :model="ticketModel" @close="ticketAccount = null" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
@@ -516,7 +526,6 @@
 </template>
 
 <script setup lang="ts">
-import { codexTicketCurrentState, codexTicketCurrentClass } from '@/utils/codexTicketState'
 import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'vue'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -549,6 +558,7 @@ import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import CodexTicketDialog from '@/components/account/CodexTicketDialog.vue'
+import CodexRouteObservationsDialog from '@/components/admin/proxy/CodexTicketPoolDialog.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
@@ -624,13 +634,8 @@ const selTypes = computed<AccountType[]>(() => {
 const showCreate = ref(false)
 const showEdit = ref(false)
 const ticketAccount = ref<AccountListItem | null>(null)
-const ticketModel = ref('gpt-6-astra')
-const getCodexTicket = (account: AccountListItem, model: string) => account.codex_turn_tickets?.find(ticket => ticket.model === model)
-const isCodexTicketHarvestEnabled = (account: AccountListItem, model: string) => {
-  const status = getCodexTicket(account, model)
-  if (status?.harvest_enabled === false || account.extra?.codex_ticket_harvest_enabled === false) return false
-  return account.extra?.codex_ticket_harvest_models?.[model] !== false
-}
+const ticketModel = ref('')
+const showRouteObservations = ref(false)
 const showSync = ref(false)
 const showImportData = ref(false)
 const showExportDataDialog = ref(false)
@@ -1468,6 +1473,8 @@ const isAnyModalOpen = computed(() => {
   return (
     showCreate.value ||
     showEdit.value ||
+    showRouteObservations.value ||
+    !!ticketAccount.value ||
     showSync.value ||
     showImportData.value ||
     showExportDataDialog.value ||

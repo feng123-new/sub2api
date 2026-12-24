@@ -15,6 +15,7 @@ import (
 	coderws "github.com/coder/websocket"
 	"github.com/tidwall/gjson"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 )
 
@@ -36,6 +37,7 @@ type Usage struct {
 type RelayResult struct {
 	RequestModel          string
 	ResponseModel         string
+	Astra                 openai.AstraObservation
 	ResponseModelConflict bool
 	// ResponseServiceTier is the raw service_tier declared by the last terminal
 	// response event; "" when the upstream never declared one.
@@ -53,6 +55,7 @@ type RelayResult struct {
 type RelayTurnResult struct {
 	RequestModel          string
 	ResponseModel         string
+	Astra                 openai.AstraObservation
 	ResponseModelConflict bool
 	ResponseServiceTier   string
 	Usage                 Usage
@@ -112,6 +115,7 @@ type relayState struct {
 	pendingTurnStart        atomic.Pointer[time.Time]
 	lastResponseID          string
 	lastResponseModel       string
+	lastAstra               openai.AstraObservation
 	lastResponseServiceTier string
 	responseConflict        bool
 	terminalEventType       string
@@ -136,6 +140,7 @@ type observedUpstreamEvent struct {
 	usage               Usage
 	startedAt           time.Time
 	responseModel       string
+	astra               openai.AstraObservation
 	responseConflict    bool
 	responseServiceTier string
 	duration            time.Duration
@@ -146,6 +151,7 @@ type relayTurnTiming struct {
 	startAt               time.Time
 	firstTokenMs          *int
 	firstResponseModel    string
+	astra                 openai.AstraObservation
 	terminalResponseModel string
 	responseModelConflict bool
 	// terminalResponseServiceTier is only taken from terminal events: earlier
@@ -613,6 +619,7 @@ func runUpstreamToClient(
 			if isTerminalEvent(strings.TrimSpace(gjson.GetBytes(payload, "type").String())) {
 				state.consumePendingTurnStartedAt()
 				openAIWSRelayDiscardActiveTurnTiming(state)
+				state.lastAstra = openai.AstraObservation{}
 			}
 		}
 		emitTurnComplete(onTurnComplete, state, observedEvent)
@@ -799,6 +806,9 @@ func observeUpstreamMessage(
 		}
 	}
 	observeRelayTurnResponseModel(turnTiming, firstRelayResponseModel(message), isTerminalEvent(eventType))
+	if turnTiming != nil {
+		turnTiming.astra.Observe(message, eventType)
+	}
 	if !isTerminalEvent(eventType) {
 		return observed
 	}
@@ -860,6 +870,9 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 		state.lastResponseID = responseID
 		if turnTiming, ok := openAIWSRelayDeleteTurnTiming(state, responseID); ok {
 			observed.responseModel = relayTurnResponseModel(&turnTiming)
+			if turnTiming.astra.Completed {
+				observed.astra = turnTiming.astra
+			}
 			observed.responseConflict = turnTiming.responseModelConflict
 			observed.responseServiceTier = turnTiming.terminalResponseServiceTier
 			state.lastResponseModel = observed.responseModel
@@ -877,6 +890,7 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 		state.consumePendingTurnStartedAt()
 		openAIWSRelayDiscardActiveTurnTiming(state)
 	}
+	state.lastAstra = observed.astra
 	return observed
 }
 
@@ -899,6 +913,7 @@ func emitTurnComplete(
 	onTurnComplete(RelayTurnResult{
 		RequestModel:          requestModel,
 		ResponseModel:         observed.responseModel,
+		Astra:                 observed.astra,
 		ResponseModelConflict: observed.responseConflict,
 		ResponseServiceTier:   observed.responseServiceTier,
 		Usage:                 observed.usage,
@@ -1265,6 +1280,10 @@ func enrichResult(result *RelayResult, state *relayState, duration time.Duration
 	}
 	result.RequestModel = state.currentRequestModel()
 	result.ResponseModel = state.lastResponseModel
+	result.Astra = state.lastAstra
+	if state.hasUnfinishedTurn() {
+		result.Astra = openai.AstraObservation{}
+	}
 	result.ResponseModelConflict = state.responseConflict
 	result.ResponseServiceTier = state.lastResponseServiceTier
 	result.Usage = state.usage

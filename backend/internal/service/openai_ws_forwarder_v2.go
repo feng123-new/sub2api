@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -131,7 +132,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	if executionScope = strings.TrimSpace(executionScope); executionScope != "" {
 		sessionHash = executionScope
 	}
-	if turnState == "" && stateStore != nil && sessionHash != "" {
+	astra := openai.GPT63ModelID(mappedModel) == "gpt-6.3-astra"
+	if astra && turnState != "" && openAIWSForeignTurnParent(ctx, stateStore, groupID, account.ID, previousResponseID) {
+		turnState = ""
+	}
+	if !astra && turnState == "" && stateStore != nil && sessionHash != "" {
 		if savedTurnState, ok := stateStore.GetSessionTurnState(groupID, sessionHash); ok {
 			turnState = savedTurnState
 		}
@@ -199,16 +204,22 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		account.ProxyID != nil && account.Proxy != nil,
 	)
 
+	// Forward retries share this request and account; a failover starts at attempt 1.
+	const retryStateKey = "openai_ws_astra_retry_state"
+	if astra && c != nil {
+		if attempt == 1 {
+			c.Set(retryStateKey, "")
+		} else if state := c.GetString(retryStateKey); state != "" && wsHeaders.Get(openAIWSTurnStateHeader) == "" {
+			wsHeaders.Set(openAIWSTurnStateHeader, state)
+		}
+	}
 	acquireCtx, acquireCancel := context.WithTimeout(ctx, s.openAIWSAcquireTimeout())
 	defer acquireCancel()
 
-	lease, err := s.getOpenAIWSConnPool().Acquire(acquireCtx, openAIWSAcquireRequest{
-		Account: account,
-		WSURL:   wsURL,
-		Headers: wsHeaders,
-		HeadersFactory: func(factoryCtx context.Context, headers http.Header) (http.Header, error) {
-			return s.refreshOpenAIAgentIdentityHeaders(factoryCtx, account, headers)
-		},
+	lease, err := s.acquireOpenAIWSTurn(acquireCtx, s.getOpenAIWSConnPool(), openAIWSAcquireRequest{
+		Account:         account,
+		WSURL:           wsURL,
+		Headers:         wsHeaders,
 		PreferredConnID: preferredConnID,
 		ForceNewConn:    forceNewConn,
 		ProxyURL: func() string {
@@ -217,7 +228,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			}
 			return ""
 		}(),
-	})
+	}, astra)
 	if err != nil {
 		var agentDialErr *openAIWSDialError
 		if s.isAgentIdentityAccount(ctx, account) && errors.As(err, &agentDialErr) && isAgentIdentityTaskInvalidWSDialError(agentDialErr) && agentTaskRecoveryTried != nil && !*agentTaskRecoveryTried {
@@ -311,7 +322,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 	}
 
-	handshakeTurnState := strings.TrimSpace(lease.HandshakeHeader(openAIWSTurnStateHeader))
+	responseHeaders := lease.HandshakeHeaders()
+	if astra && lease.Reused() {
+		// The original handshake belongs to a different request, possibly another user.
+		responseHeaders.Del(openAIWSTurnStateHeader)
+	}
+	handshakeTurnState := extractOpenAICodexTurnState(responseHeaders)
 	logOpenAIWSModeDebug(
 		"handshake account_id=%d conn_id=%s has_turn_state=%v turn_state_len=%d",
 		account.ID,
@@ -319,7 +335,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		handshakeTurnState != "",
 		len(handshakeTurnState),
 	)
-	if handshakeTurnState != "" {
+	if astra {
+		if c != nil && handshakeTurnState != "" {
+			c.Set(retryStateKey, handshakeTurnState)
+		}
+	} else if handshakeTurnState != "" {
 		if stateStore != nil && sessionHash != "" {
 			stateStore.BindSessionTurnState(groupID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
 		}
@@ -424,6 +444,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			Model:                         originalModel,
 			UpstreamModel:                 mappedModel,
 			UpstreamResponseModel:         responseModelObserver.Model(),
+			astra:                         responseModelObserver.astra,
 			UpstreamResponseModelConflict: responseModelObserver.Conflict(),
 			UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTier(reqBody)),
@@ -431,7 +452,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			Stream:                        reqStream,
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
-			ResponseHeaders:               lease.HandshakeHeaders(),
+			ResponseHeaders:               responseHeaders,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnected,
@@ -483,6 +504,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		frame = append(frame, "data: "...)
 		frame = append(frame, message...)
 		frame = append(frame, '\n', '\n')
+		if astra && !wroteDownstream {
+			s.relayOpenAICodexTurnState(c, account, responseHeaders)
+		}
 		_, wErr := c.Writer.Write(frame)
 		if wErr == nil {
 			wroteDownstream = true
@@ -737,6 +761,9 @@ readLoop:
 				emitStreamMessage(message, true)
 			}
 			if !reqStream {
+				if astra {
+					s.relayOpenAICodexTurnState(c, account, responseHeaders)
+				}
 				c.JSON(statusCode, gin.H{
 					"error": gin.H{
 						"type":    "upstream_error",
@@ -822,6 +849,9 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
+		if astra {
+			s.relayOpenAICodexTurnState(c, account, responseHeaders)
+		}
 		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
 	} else {
 		flushStreamWriter(true)

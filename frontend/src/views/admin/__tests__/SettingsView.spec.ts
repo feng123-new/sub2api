@@ -742,6 +742,53 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("hides retired Codex ticket controls and omits all three legacy fields on save", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      openai_codex_ticket_retired: true,
+      openai_codex_ticket_enabled: true,
+      openai_codex_ticket_allow_without_ticket: true,
+      openai_codex_ticket_harvest_proxy_url: "http://old.example.com:8080",
+    });
+    const wrapper = mountView();
+    await flushPromises();
+
+    expect(wrapper.find("#codex-ticket-enabled").exists()).toBe(false);
+    expect(wrapper.find("#codex-ticket-allow-without-ticket").exists()).toBe(false);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const payload = updateSettings.mock.calls[0]?.[0];
+    expect(payload).not.toHaveProperty("openai_codex_ticket_enabled");
+    expect(payload).not.toHaveProperty("openai_codex_ticket_allow_without_ticket");
+    expect(payload).not.toHaveProperty("openai_codex_ticket_harvest_proxy_url");
+    wrapper.unmount();
+  });
+
+  it("keeps both Codex ticket toggles editable and saves them without the retirement flag", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      openai_codex_ticket_enabled: false,
+      openai_codex_ticket_allow_without_ticket: false,
+    });
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get("#codex-ticket-enabled").setValue(true);
+    await wrapper.get("#codex-ticket-allow-without-ticket").setValue(true);
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        openai_codex_ticket_enabled: true,
+        openai_codex_ticket_allow_without_ticket: true,
+      }),
+    );
+    wrapper.unmount();
+  });
+
   it("does not expose the retired standalone Codex harvest proxy", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -26,6 +28,8 @@ const (
 // separate from the final outbound request tier until usage recording resolves
 // the billable tier for the selected credential protocol.
 type upstreamResponseModelObserver struct {
+	astra openai.AstraObservation
+
 	first    string
 	terminal string
 	conflict bool
@@ -69,6 +73,11 @@ func normalizeObservedUpstreamResponseModel(model string) string {
 }
 
 func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType string) {
+	o.astra.Observe(payload, eventType)
+	// Preserve escaped model keys while skipping both gjson lookups on plain deltas.
+	if strings.HasSuffix(eventType, ".delta") && !bytes.Contains(payload, []byte(`"model"`)) && !bytes.Contains(payload, []byte(`\u`)) {
+		return
+	}
 	model := firstValidTrimmedGJSONString(payload, "response.model", "model")
 	terminal := isUpstreamResponseModelTerminalEvent(eventType)
 	o.Observe(model, terminal)
@@ -203,6 +212,18 @@ func upstreamResponseModelObserverFromContext(c *gin.Context) *upstreamResponseM
 	}
 	observer, _ := value.(*upstreamResponseModelObserver)
 	return observer
+}
+
+func observedAstra(c *gin.Context) openai.AstraObservation {
+	observer := upstreamResponseModelObserverFromContext(c)
+	if observer == nil {
+		return openai.AstraObservation{}
+	}
+	out := observer.astra
+	out.TopP = cloneAstraScalar(out.TopP)
+	out.SafetyBuffering = cloneAstraScalar(out.SafetyBuffering)
+	out.ReasoningTokens = cloneAstraScalar(out.ReasoningTokens)
+	return out
 }
 
 func observedUpstreamResponseModel(c *gin.Context) string {

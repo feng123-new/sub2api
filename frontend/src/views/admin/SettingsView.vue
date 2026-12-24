@@ -4497,7 +4497,7 @@
                     <span class="inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform" :class="codexTransportStatus?.mode === 'rust' ? 'translate-x-5' : 'translate-x-0'" />
                   </button>
                 </div>
-                <div class="flex items-center justify-between gap-4">
+                <div v-if="!form.openai_codex_ticket_retired" class="flex items-center justify-between gap-4">
                   <div class="min-w-0">
                     <h3 class="text-base font-semibold text-gray-900 dark:text-white">
                       {{ t("admin.settings.gatewayForwarding.codexTicketEnabled") }}
@@ -4511,7 +4511,7 @@
                     v-model="form.openai_codex_ticket_enabled"
                   />
                 </div>
-                <div class="flex items-center justify-between gap-4">
+                <div v-if="!form.openai_codex_ticket_retired" class="flex items-center justify-between gap-4">
                   <div>
                     <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.settings.gatewayForwarding.codexTicketAllowWithoutTicket') }}</h3>
                     <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.settings.gatewayForwarding.codexTicketAllowWithoutTicketDesc') }}</p>
@@ -11754,10 +11754,13 @@ async function saveSettings() {
         form.openai_codex_client_version?.trim() || "",
       openai_codex_version_auto_sync_enabled:
         form.openai_codex_version_auto_sync_enabled,
-      openai_codex_ticket_enabled: form.openai_codex_ticket_enabled,
-      openai_codex_ticket_allow_without_ticket: form.openai_codex_ticket_allow_without_ticket,
-      openai_codex_ticket_harvest_proxy_url:
-        form.openai_codex_ticket_harvest_proxy_url?.trim() || "",
+      ...(!form.openai_codex_ticket_retired && {
+        openai_codex_ticket_enabled: form.openai_codex_ticket_enabled,
+        openai_codex_ticket_allow_without_ticket:
+          form.openai_codex_ticket_allow_without_ticket,
+        openai_codex_ticket_harvest_proxy_url:
+          form.openai_codex_ticket_harvest_proxy_url?.trim() || "",
+      }),
       claude_code_client_version: form.claude_code_client_version?.trim() || "",
       claude_code_version_auto_sync_enabled:
         form.claude_code_version_auto_sync_enabled,

@@ -251,7 +251,26 @@ func TestApplyOpenAICodexTicket_DisabledNoop(t *testing.T) {
 	require.Equal(t, "client-state", h.Get(openAICodexTurnStateHeader))
 }
 
+func TestApplyOpenAICodexTicketHarvestIdentity_PreservesNewerAstraVersion(t *testing.T) {
+	codexCanonicalUAMu.RLock()
+	previous := codexCanonicalUAResolver
+	codexCanonicalUAMu.RUnlock()
+	t.Cleanup(func() { SetCodexCanonicalUserAgentResolver(previous) })
+	const version = "0.200.1"
+	SetCodexCanonicalUserAgentResolver(func() string { return buildCodexCLIUserAgent(version) })
+
+	h := http.Header{}
+	applyOpenAICodexTicketHarvestIdentity(h, "gpt-6-astra")
+	require.Equal(t, version, h.Get("version"))
+}
+
 func TestHarvestOpenAICodexTicket_StopsAt292AndUsesHarvestProxy(t *testing.T) {
+	codexCanonicalUAMu.RLock()
+	previous := codexCanonicalUAResolver
+	codexCanonicalUAMu.RUnlock()
+	t.Cleanup(func() { SetCodexCanonicalUserAgentResolver(previous) })
+	SetCodexCanonicalUserAgentResolver(func() string { return buildCodexCLIUserAgent(codexUpstreamMinVersion) })
+
 	state312 := fakeCodexTicketState(312)
 	state292 := fakeCodexTicketState(292)
 	header312 := http.Header{}

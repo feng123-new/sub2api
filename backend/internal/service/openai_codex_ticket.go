@@ -178,7 +178,7 @@ func (s *OpenAIGatewayService) openAICodexTicketEnabled() bool {
 }
 
 func (s *OpenAIGatewayService) openAICodexTicketEnabledContext(ctx context.Context) bool {
-	if s == nil {
+	if s == nil || s.openaiCodexTicketHistoryOnly {
 		return false
 	}
 	fallback := s.cfg != nil && s.cfg.Gateway.OpenAICodexTicket.Enabled

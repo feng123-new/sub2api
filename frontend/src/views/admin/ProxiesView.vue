@@ -38,7 +38,10 @@
 
           <!-- Right: All action buttons -->
           <div class="flex flex-1 flex-wrap items-center justify-end gap-2">
-            <button class="btn btn-secondary" @click="showCodexTicketPool = true">{{ t('admin.accounts.codexTicket.poolTitle') }}</button>
+            <button type="button" class="btn btn-secondary" @click="showRouteObservations = true">
+              <Icon name="chart" size="sm" class="mr-1.5" />
+              {{ t('admin.accounts.codexRoute.title') }}
+            </button>
             <button
               @click="loadProxies"
               :disabled="loading"
@@ -971,7 +974,7 @@
         </div>
       </template>
     </BaseDialog>
-    <CodexTicketPoolDialog :show="showCodexTicketPool" @close="showCodexTicketPool = false" />
+    <CodexRouteObservationsDialog :show="showRouteObservations" @close="showRouteObservations = false" />
   </AppLayout>
 </template>
 
@@ -987,7 +990,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import CodexTicketPoolDialog from '@/components/admin/proxy/CodexTicketPoolDialog.vue'
+import CodexRouteObservationsDialog from '@/components/admin/proxy/CodexTicketPoolDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ImportDataModal from '@/components/admin/proxy/ImportDataModal.vue'
@@ -1051,7 +1054,7 @@ const editStatusOptions = computed(() => [
 ])
 
 const proxies = ref<Proxy[]>([])
-const showCodexTicketPool = ref(false)
+const showRouteObservations = ref(false)
 const visiblePasswordIds = reactive(new Set<number>())
 const copyMenuProxyId = ref<number | null>(null)
 const loading = ref(false)

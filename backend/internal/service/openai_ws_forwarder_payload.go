@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -141,7 +142,9 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	if state := strings.TrimSpace(turnState); state != "" {
 		headers.Set(openAIWSTurnStateHeader, state)
 	}
-	if err := s.applyOpenAICodexTicket(ctx, account, routingModel, headers); err != nil {
+	if openai.GPT63ModelID(routingModel) == "gpt-6.3-astra" {
+		s.guardOpenAICodexTurnStateEcho(c, account, headers)
+	} else if err := s.applyOpenAICodexTicket(ctx, account, routingModel, headers); err != nil {
 		return nil, sessionResolution, err
 	}
 	if metadata := strings.TrimSpace(turnMetadata); metadata != "" {
@@ -201,6 +204,43 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	)
 
 	return headers, sessionResolution, nil
+}
+
+// An explicit response binding can identify a foreign parent even when the
+// client supplied no session header for the normal provenance guard.
+func openAIWSForeignTurnParent(ctx context.Context, store OpenAIWSStateStore, groupID, accountID int64, previousResponseID string) bool {
+	if store == nil || previousResponseID == "" {
+		return false
+	}
+	bound, err := store.GetResponseAccount(ctx, groupID, previousResponseID)
+	return err == nil && bound > 0 && bound != accountID
+}
+
+type openAIWSAstraDialHeadersKey struct{}
+
+// The pool saves the acquire request for background prewarms. Keep Astra turn
+// headers on the foreground dial context only, outside that reusable template.
+func (s *OpenAIGatewayService) acquireOpenAIWSTurn(ctx context.Context, pool *openAIWSConnPool, req openAIWSAcquireRequest, astra bool) (*openAIWSConnLease, error) {
+	if astra {
+		turnHeaders := make(http.Header)
+		for _, name := range []string{openAIWSTurnStateHeader, openAIWSTurnMetadataHeader} {
+			if value := req.Headers.Get(name); value != "" {
+				turnHeaders.Set(name, value)
+				req.Headers.Del(name)
+			}
+		}
+		ctx = context.WithValue(ctx, openAIWSAstraDialHeadersKey{}, turnHeaders)
+	}
+	account := req.Account
+	req.HeadersFactory = func(factoryCtx context.Context, headers http.Header) (http.Header, error) {
+		if turnHeaders, ok := factoryCtx.Value(openAIWSAstraDialHeadersKey{}).(http.Header); ok {
+			for name, values := range turnHeaders {
+				headers[name] = values
+			}
+		}
+		return s.refreshOpenAIAgentIdentityHeaders(factoryCtx, account, headers)
+	}
+	return pool.Acquire(ctx, req)
 }
 
 func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any, account *Account) map[string]any {

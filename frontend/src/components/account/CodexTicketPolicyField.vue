@@ -1,9 +1,10 @@
 <template>
-  <div class="space-y-2">
+  <div v-if="globalPolicy" class="space-y-2">
     <label class="input-label">{{ t('admin.accounts.ticketPolicy') }}</label>
     <Select v-model="policy" :options="options" />
     <p class="input-hint" role="status">{{ effectiveText }}</p>
   </div>
+  <p v-else-if="failed" class="input-hint" role="status">{{ t('admin.accounts.ticketPolicyLoadError') }}</p>
 </template>
 
 <script setup lang="ts">
@@ -22,15 +23,14 @@ const options = computed(() => [
   { value: 'deny', label: t('admin.accounts.ticketDeny') }
 ])
 const effectiveText = computed(() => {
-  if (failed.value) return t('admin.accounts.ticketPolicyLoadError')
-  if (!globalPolicy.value) return t('common.loading')
-  if (!globalPolicy.value.enabled) return t('admin.accounts.ticketDisabled')
+  if (!globalPolicy.value?.enabled) return t('admin.accounts.ticketDisabled')
   const allow = policy.value === 'inherit' ? globalPolicy.value.allow : policy.value === 'allow'
   return t('admin.accounts.ticketEffective', { policy: t(allow ? 'admin.accounts.ticketAllow' : 'admin.accounts.ticketDeny') })
 })
 onMounted(async () => {
   try {
     const settings = await adminAPI.settings.getSettings()
+    if (settings.openai_codex_ticket_retired) return
     globalPolicy.value = { enabled: settings.openai_codex_ticket_enabled, allow: settings.openai_codex_ticket_allow_without_ticket }
   } catch {
     failed.value = true

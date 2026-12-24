@@ -2,7 +2,7 @@ package service
 
 import "github.com/Wei-Shaw/sub2api/internal/config"
 
-// Construct the harvester only after history and proxy settings are available.
+// ProvideOpenAIGatewayService retains legacy ticket history for read-only access.
 func ProvideOpenAIGatewayService(
 	accountRepo AccountRepository,
 	usageLogRepo UsageLogRepository,
@@ -34,8 +34,9 @@ func ProvideOpenAIGatewayService(
 		billingService, rateLimitService, billingCacheService, httpUpstream, deferredService,
 		openAITokenProvider, grokTokenProvider, resolver, channelService, balanceNotifyService,
 		settingService, userPlatformQuotaRepo)
+	s.openaiCodexTicketHistoryOnly = true
+	s.StopOpenAICodexTicketHarvester()
 	s.SetCodexTicketHistory(history)
 	s.SetGeneratedImageService(generatedImages)
-	s.StartOpenAICodexTicketHarvester()
 	return s
 }

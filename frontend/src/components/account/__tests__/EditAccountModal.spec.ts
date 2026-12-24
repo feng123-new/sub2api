@@ -61,6 +61,8 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+import { adminAPI } from '@/api/admin'
+import CodexTicketPolicyField from '../CodexTicketPolicyField.vue'
 import EditAccountModal from '../EditAccountModal.vue'
 
 const BaseDialogStub = defineComponent({
@@ -340,6 +342,7 @@ describe('EditAccountModal', () => {
     updateAccountMock.mockReset().mockResolvedValue(account)
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
     const wrapper = mountModal(account)
+    await flushPromises()
     const field = wrapper.findComponent({ name: 'CodexTicketPolicyField' })
     expect(field.exists()).toBe(true)
     expect(field.props('modelValue')).toBe('deny')
@@ -352,6 +355,40 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('codex_allow_without_ticket')
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.unrelated).toBe('keep')
     wrapper.unmount()
+  })
+
+  describe('CodexTicketPolicyField', () => {
+    const getSettings = vi.mocked(adminAPI.settings.getSettings, { partial: true })
+
+    function mountField() {
+      return mount(CodexTicketPolicyField, {
+        props: { modelValue: 'inherit' },
+        global: { stubs: { Select: SelectStub } }
+      })
+    }
+
+    afterEach(() => {
+      getSettings.mockReset().mockResolvedValue({})
+    })
+
+    it('hides the ticket policy while settings load and after ticket retirement', async () => {
+      getSettings.mockResolvedValue({ openai_codex_ticket_retired: true })
+      const field = mountField()
+      expect(field.find('select').exists()).toBe(false)
+      await flushPromises()
+      expect(field.find('select').exists()).toBe(false)
+      expect(field.text()).toBe('')
+      field.unmount()
+    })
+
+    it('shows only the ticket policy load error when settings fail', async () => {
+      getSettings.mockRejectedValue(new Error('settings unavailable'))
+      const field = mountField()
+      await flushPromises()
+      expect(field.find('select').exists()).toBe(false)
+      expect(field.text()).toBe('admin.accounts.ticketPolicyLoadError')
+      field.unmount()
+    })
   })
 
   beforeEach(() => {

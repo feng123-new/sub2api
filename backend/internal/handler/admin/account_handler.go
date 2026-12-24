@@ -377,7 +377,15 @@ func (h *AccountHandler) accountListResponseFromService(account *service.Account
 }
 
 func (h *AccountHandler) enrichCodexTicketStatus(account *service.Account, out *dto.Account) {
-	if h != nil && h.cfg != nil && out != nil {
+	if h == nil || out == nil {
+		return
+	}
+	if h.codexTicketGateway != nil && h.codexTicketGateway.CodexTicketHistoryOnly() {
+		delete(out.Extra, "codex_ticket_harvest_enabled")
+		delete(out.Extra, "codex_ticket_harvest_models")
+		return
+	}
+	if h.cfg != nil {
 		cfg := h.cfg.Gateway.OpenAICodexTicket
 		if h.codexTicketSettings != nil {
 			cfg.Enabled = h.codexTicketSettings.GetOpenAICodexTicketEnabled(context.Background(), cfg.Enabled)
@@ -824,15 +832,16 @@ func (h *AccountHandler) List(c *gin.Context) {
 	}
 
 	// Build response with concurrency info
+	mapAccount := h.accountResponseFromService
+	if lite {
+		mapAccount = h.accountListResponseFromService
+	}
 	result := make([]AccountWithConcurrency, len(accounts))
 	for i := range accounts {
 		acc := &accounts[i]
-		accountResponse := h.accountResponseFromService(acc)
-		if lite {
-			accountResponse = h.accountListResponseFromService(acc)
-			if h.isSimpleMode() {
-				accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
-			}
+		accountResponse := mapAccount(acc)
+		if lite && h.isSimpleMode() {
+			accountResponse.GroupIDs = filterSimpleModeGroupIDs(accountResponse.GroupIDs, simpleModeCompositeServiceGroupIDs(acc))
 		}
 		item := AccountWithConcurrency{
 			Account:            accountResponse,

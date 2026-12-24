@@ -490,6 +490,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		requestedModel = input.OriginalModel
 	}
 	sentModel := upstreamSentModel(result.Model, result.UpstreamModel)
+	if !input.CyberBlocked {
+		s.recordCodexRouteObservation(account.ID, sentModel, result)
+	}
 	if result.UpstreamResponseModelConflict {
 		logger.L().Warn("upstream_response_model_conflict",
 			zap.String("platform", account.Platform),
