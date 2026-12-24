@@ -1525,7 +1525,7 @@ func TestKimiK31BundledPricing(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Pricing.FallbackFile = filepath.Join("..", "..", "resources", "model-pricing", "model_prices_and_context_window.json")
 	svc := &PricingService{cfg: cfg}
-	data, _, err := svc.buildPricingData([]byte(`{"unrelated-model":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"mode":"chat","litellm_provider":"test"}}`))
+	data, _, _, err := svc.buildPricingData([]byte(`{"unrelated-model":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"mode":"chat","litellm_provider":"test"}}`))
 	require.NoError(t, err)
 	svc.pricingData = data
 	billing := NewBillingService(cfg, svc)
@@ -1572,7 +1572,7 @@ func TestKimiK31RemotePricingOverridesBundledDefaults(t *testing.T) {
 				"litellm_provider": "moonshot", "mode": "chat",
 			}})
 			require.NoError(t, err)
-			data, _, err := svc.buildPricingData(remote)
+			data, _, _, err := svc.buildPricingData(remote)
 			require.NoError(t, err)
 			require.InDelta(t, 9e-6, data[model].InputCostPerToken, 1e-12)
 			require.InDelta(t, 19e-6, data[model].OutputCostPerToken, 1e-12)
