@@ -418,8 +418,11 @@ func TestRelay_ClientDisconnect_DrainCapturesLateUsage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
+	var turns []RelayTurnResult
 	result, relayExit := Relay(ctx, clientConn, upstreamConn, firstPayload, RelayOptions{
-		UpstreamDrainTimeout: 400 * time.Millisecond,
+		UpstreamDrainTimeout:        400 * time.Millisecond,
+		DeferTurnCompleteUntilWrite: true,
+		OnTurnComplete:              func(turn RelayTurnResult) { turns = append(turns, turn) },
 	})
 	require.NotNil(t, relayExit)
 	require.Equal(t, "client_disconnected", relayExit.Stage)
@@ -431,6 +434,73 @@ func TestRelay_ClientDisconnect_DrainCapturesLateUsage(t *testing.T) {
 	require.Equal(t, int64(1), result.ClientToUpstreamFrames)
 	require.Equal(t, int64(0), result.UpstreamToClientFrames)
 	require.Equal(t, int64(1), result.DroppedDownstreamFrames)
+	require.Len(t, turns, 1)
+	require.Equal(t, result.RequestID, turns[0].RequestID)
+	require.Equal(t, result.TerminalEventType, turns[0].TerminalEventType)
+	require.Equal(t, result.Usage, turns[0].Usage)
+	require.True(t, turns[0].ClientDisconnect)
+}
+
+type terminalWriteProbe struct {
+	FrameConn
+	order []string
+	err   error
+}
+
+func (c *terminalWriteProbe) WriteFrame(context.Context, coderws.MessageType, []byte) error {
+	c.order = append(c.order, "write")
+	return c.err
+}
+
+func TestRelay_OnTurnComplete_TerminalWriteStatus(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		deferTurn bool
+		writeErr  error
+		wantOrder []string
+	}{
+		{"default", false, nil, []string{"complete", "before", "write", "after"}},
+		{"delivered", true, nil, []string{"before", "write", "complete", "after"}},
+		{"failed", true, errors.New("terminal write failed"), []string{"before", "write", "complete", "after"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &terminalWriteProbe{FrameConn: newPassthroughTestFrameConn(nil, false), err: tc.writeErr}
+			upstream := newPassthroughTestFrameConn([]passthroughTestFrame{
+				{msgType: coderws.MessageText, payload: []byte(`{"type":"response.completed","response":{"id":"resp_write","usage":{"input_tokens":3,"output_tokens":2}}}`)},
+			}, true)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			var turn RelayTurnResult
+			var writeErr error
+			_, exit := Relay(ctx, client, upstream, []byte(`{"type":"response.create","model":"gpt-4o"}`), RelayOptions{
+				DeferTurnCompleteUntilWrite: tc.deferTurn,
+				BeforeClientWrite:           func(coderws.MessageType, []byte) { client.order = append(client.order, "before") },
+				OnTurnComplete: func(current RelayTurnResult) {
+					client.order = append(client.order, "complete")
+					turn = current
+				},
+				AfterClientWrite: func(_ coderws.MessageType, _ []byte, err error) {
+					client.order = append(client.order, "after")
+					writeErr = err
+				},
+			})
+			require.Equal(t, tc.wantOrder, client.order)
+			require.ErrorIs(t, writeErr, tc.writeErr)
+			require.Equal(t, "resp_write", turn.RequestID)
+			require.Equal(t, "response.completed", turn.TerminalEventType)
+			require.Equal(t, Usage{InputTokens: 3, OutputTokens: 2}, turn.Usage)
+			require.Equal(t, tc.writeErr != nil, turn.ClientDisconnect)
+			if tc.writeErr != nil {
+				require.NotNil(t, exit)
+				require.Equal(t, "write_client", exit.Stage)
+				require.ErrorIs(t, exit.Err, tc.writeErr)
+			} else {
+				require.Nil(t, exit)
+			}
+		})
+	}
 }
 
 func TestRelay_IdleTimeout(t *testing.T) {

@@ -1,5 +1,28 @@
 export default {
     accounts: {
+      astraAffinity: {
+        action: 'Astra',
+        title: 'Astra conversation affinity',
+        enabled: 'Prefer proxy reuse for gpt-6.3-astra',
+        hint: 'Requires an explicit session header. After a successful request, the session keeps that account as a backup and can reuse its proxy. Observation matches do not affect routing.',
+        pool: 'Proxy pool ({count}/{limit})',
+        original: 'Leave the selection empty to use the original account proxy.',
+        none: 'No active, unexpired proxies available.',
+        unavailable: 'Unavailable proxy #{id}',
+        removeHint: 'Remove unavailable IDs before saving, or close without saving to keep the current configuration.',
+        limit: 'Select at most {limit} proxies.',
+        loadError: 'Could not load affinity settings.',
+        proxyError: 'Could not load proxies.',
+        saveError: 'Could not save affinity settings. Your edits are still here.',
+        saveSuccess: 'Affinity settings saved.',
+        waiting: 'Waiting for observations from this account. Refresh after a normal request.',
+        total: 'Observations',
+        matched: 'Matches',
+        bindings: 'Active bindings',
+        saved: 'Saved',
+        reused: 'Reused',
+        proxyId: 'Proxy ID'
+      },
       codexRoute: {
         title: 'Astra observations',
         window: 'The latest {count} responses seen by this process, newest first. Records clear on restart.',

@@ -69,6 +69,11 @@ type Account struct {
 	GroupIDs      []int64
 	Groups        []*Group
 
+	// Set only on the request-local account copy, before forwarding.
+	astraAffinity      *astraAffinityRoute
+	astraGeneration    uint64
+	astraProxyOverride bool
+
 	// Prepared before publication, never mutated by readers. Account is
 	// copied by value, so it must not embed a mutex or an atomic.Pointer.
 	preparedMapping     *accountMappingSnapshot

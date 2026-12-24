@@ -1370,6 +1370,8 @@ func TestProxyOpenAIWSHTTPBridgeTurnKeepaliveWriteFailure(t *testing.T) {
 			if tc.wantDrain {
 				require.NoError(t, err)
 				require.NotNil(t, result)
+				require.Equal(t, "response.completed", result.UpstreamTerminalEvent)
+				require.True(t, result.ClientDisconnect)
 				require.Equal(t, 3, result.Usage.InputTokens)
 				require.Equal(t, 2, result.Usage.OutputTokens)
 			} else {
@@ -1448,6 +1450,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnDisconnectedBeforeOutputDoesNotFailOver(t *t
 			if tc.wantTerminal {
 				require.NoError(t, err)
 				require.Equal(t, "response.failed", result.UpstreamTerminalEvent)
+				require.True(t, result.ClientDisconnect)
 				require.Equal(t, 3, result.Usage.InputTokens)
 				require.Equal(t, 2, result.Usage.OutputTokens)
 			} else {

@@ -1,5 +1,28 @@
 export default {
     accounts: {
+      astraAffinity: {
+        action: 'Astra',
+        title: 'Astra 会话亲和',
+        enabled: 'gpt-6.3-astra 优先复用代理',
+        hint: '需在请求头中显式提供会话标识。请求成功后，同一会话会保留该账号作为备用，后续可复用其代理。观测是否匹配不影响路由。',
+        pool: '代理池（{count}/{limit}）',
+        original: '不选代理时使用账号原有代理。',
+        none: '暂无有效且未过期的代理。',
+        unavailable: '不可用代理 #{id}',
+        removeHint: '请先移除不可用的代理 ID 再保存，或直接关闭以保留原配置。',
+        limit: '最多选择 {limit} 个代理。',
+        loadError: '无法加载会话亲和设置。',
+        proxyError: '无法加载代理列表。',
+        saveError: '保存失败，已保留本次编辑内容。',
+        saveSuccess: '会话亲和设置已保存。',
+        waiting: '正在等待该账号的观测记录。正常请求完成后可刷新查看。',
+        total: '观测数',
+        matched: '匹配数',
+        bindings: '活跃绑定',
+        saved: '已记录',
+        reused: '已复用',
+        proxyId: '代理 ID'
+      },
       codexRoute: {
         title: 'Astra 路由观测',
         window: '仅显示当前进程最近收到的 {count} 条响应，最新的排在前面。进程重启后记录清空。',

@@ -48,6 +48,27 @@ export interface CodexRouteObservation {
   reasoning_tokens: number | null
   turn_state_present: boolean
   matched: boolean
+  affinity?: 'saved' | 'reused'
+  proxy_id?: number
+}
+
+export interface AstraAffinity {
+  enabled: boolean
+  proxy_ids: number[]
+  active_bindings: number
+}
+
+export async function getAstraAffinity(id: number): Promise<AstraAffinity> {
+  const { data } = await apiClient.get<AstraAffinity>(`/admin/accounts/${id}/astra-affinity`)
+  return data
+}
+
+export async function updateAstraAffinity(
+  id: number,
+  { enabled, proxy_ids }: Pick<AstraAffinity, 'enabled' | 'proxy_ids'>
+): Promise<AstraAffinity> {
+  const { data } = await apiClient.put<AstraAffinity>(`/admin/accounts/${id}/astra-affinity`, { enabled, proxy_ids })
+  return data
 }
 
 export interface CodexRouteObservations {
@@ -1217,6 +1238,8 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
 
 export const accountsAPI = {
   getCodexRouteObservations,
+  getAstraAffinity,
+  updateAstraAffinity,
   getCodexTicketHistory,
   list,
   listWithEtag,

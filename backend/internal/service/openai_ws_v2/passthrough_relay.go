@@ -53,6 +53,7 @@ type RelayResult struct {
 }
 
 type RelayTurnResult struct {
+	ClientDisconnect      bool
 	RequestModel          string
 	ResponseModel         string
 	Astra                 openai.AstraObservation
@@ -84,12 +85,14 @@ type RelayOptions struct {
 	StartClientAfterFirstDownstream bool
 	OnUsageParseFailure             func(eventType string, usageRaw string)
 	OnTurnComplete                  func(turn RelayTurnResult)
-	BeforeWriteClient               func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error
-	BeforeClientWrite               func(msgType coderws.MessageType, payload []byte)
-	AfterClientWrite                func(msgType coderws.MessageType, payload []byte, writeErr error)
-	BeforeRelayCancel               func(exit RelayExit)
-	ReadClientFrame                 func(ctx context.Context, clientConn FrameConn) (coderws.MessageType, []byte, error)
-	OnTrace                         func(event RelayTraceEvent)
+	// Settle after the terminal write (or drop), before AfterClientWrite releases the turn.
+	DeferTurnCompleteUntilWrite bool
+	BeforeWriteClient           func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error
+	BeforeClientWrite           func(msgType coderws.MessageType, payload []byte)
+	AfterClientWrite            func(msgType coderws.MessageType, payload []byte, writeErr error)
+	BeforeRelayCancel           func(exit RelayExit)
+	ReadClientFrame             func(ctx context.Context, clientConn FrameConn) (coderws.MessageType, []byte, error)
+	OnTrace                     func(event RelayTraceEvent)
 	// IsFirstTokenEvent decides which upstream event marks the first token.
 	// Nil keeps the built-in delta-based rule.
 	IsFirstTokenEvent func(eventType string, message []byte) bool
@@ -107,23 +110,25 @@ type RelayTraceEvent struct {
 }
 
 type relayState struct {
-	usage                   Usage
-	turnUsage               Usage
-	turnWroteDownstream     atomic.Bool
-	requestModelMu          sync.RWMutex
-	requestModel            string
-	pendingTurnStart        atomic.Pointer[time.Time]
-	lastResponseID          string
-	lastResponseModel       string
-	lastAstra               openai.AstraObservation
-	lastResponseServiceTier string
-	responseConflict        bool
-	terminalEventType       string
-	firstTokenMs            *int
-	turnTimingByID          map[string]*relayTurnTiming
-	activeTurn              *relayTurnTiming
-	pendingBareError        *observedUpstreamEvent
-	isFirstTokenEvent       func(eventType string, message []byte) bool
+	deferTurnCompleteUntilWrite bool
+	clientDisconnected          bool
+	usage                       Usage
+	turnUsage                   Usage
+	turnWroteDownstream         atomic.Bool
+	requestModelMu              sync.RWMutex
+	requestModel                string
+	pendingTurnStart            atomic.Pointer[time.Time]
+	lastResponseID              string
+	lastResponseModel           string
+	lastAstra                   openai.AstraObservation
+	lastResponseServiceTier     string
+	responseConflict            bool
+	terminalEventType           string
+	firstTokenMs                *int
+	turnTimingByID              map[string]*relayTurnTiming
+	activeTurn                  *relayTurnTiming
+	pendingBareError            *observedUpstreamEvent
+	isFirstTokenEvent           func(eventType string, message []byte) bool
 }
 
 type relayExitSignal struct {
@@ -191,7 +196,11 @@ func Relay(
 		firstMessageType = coderws.MessageText
 	}
 	startAt := nowFn()
-	state := &relayState{requestModel: result.RequestModel, isFirstTokenEvent: options.IsFirstTokenEvent}
+	state := &relayState{
+		requestModel:                result.RequestModel,
+		isFirstTokenEvent:           options.IsFirstTokenEvent,
+		deferTurnCompleteUntilWrite: options.DeferTurnCompleteUntilWrite,
+	}
 	if isClientResponseCreateFrame(firstMessageType, firstClientMessage) {
 		firstTurnStartedAt := options.FirstTurnStartedAt
 		if firstTurnStartedAt.IsZero() {
@@ -622,8 +631,15 @@ func runUpstreamToClient(
 				state.lastAstra = openai.AstraObservation{}
 			}
 		}
-		emitTurnComplete(onTurnComplete, state, observedEvent)
+		deferCompletion := state != nil && state.deferTurnCompleteUntilWrite
+		if !deferCompletion {
+			emitTurnComplete(onTurnComplete, state, observedEvent)
+		}
 		if dropDownstreamWrites != nil && dropDownstreamWrites.Load() {
+			if deferCompletion {
+				state.clientDisconnected = true
+				emitTurnComplete(onTurnComplete, state, observedEvent)
+			}
 			if droppedFrames != nil {
 				droppedFrames.Add(1)
 			}
@@ -649,6 +665,10 @@ func runUpstreamToClient(
 			beforeClientWrite(msgType, payload)
 		}
 		writeErr := writeClient(msgType, payload)
+		if deferCompletion {
+			state.clientDisconnected = writeErr != nil
+			emitTurnComplete(onTurnComplete, state, observedEvent)
+		}
 		if afterClientWrite != nil {
 			afterClientWrite(msgType, payload, writeErr)
 		}
@@ -903,7 +923,9 @@ func emitTurnComplete(
 		return
 	}
 	responseID := strings.TrimSpace(observed.responseID)
-	if responseID == "" && strings.TrimSpace(observed.eventType) != "error" {
+	clientDisconnected := state != nil && state.clientDisconnected
+	// A failed write exits the relay without the normal zero-turn usage fallback.
+	if responseID == "" && strings.TrimSpace(observed.eventType) != "error" && !clientDisconnected {
 		return
 	}
 	requestModel := ""
@@ -911,6 +933,7 @@ func emitTurnComplete(
 		requestModel = state.currentRequestModel()
 	}
 	onTurnComplete(RelayTurnResult{
+		ClientDisconnect:      clientDisconnected,
 		RequestModel:          requestModel,
 		ResponseModel:         observed.responseModel,
 		Astra:                 observed.astra,

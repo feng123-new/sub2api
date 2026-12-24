@@ -250,6 +250,8 @@ type OpenAIUsage struct {
 type OpenAIForwardResult struct {
 	astra         openai.AstraObservation
 	astraRecorded uint32
+	astraAffinity string
+	astraProxyID  int64
 
 	RequestID  string
 	ResponseID string
@@ -487,6 +489,7 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 // OpenAIGatewayService handles OpenAI API gateway operations
 type OpenAIGatewayService struct {
 	codexRouteObservations codexRouteObservationRing
+	astraBindings          astraBindingCache
 	accountRepo            AccountRepository
 	usageLogRepo           UsageLogRepository
 	usageBillingRepo       UsageBillingRepository

@@ -15,6 +15,8 @@ const CodexRouteObservationCapacity = 256
 type CodexRouteObservation struct {
 	ObservedAt       time.Time `json:"observed_at"`
 	AccountID        int64     `json:"account_id"`
+	Affinity         string    `json:"affinity,omitempty"`
+	ProxyID          int64     `json:"proxy_id,omitempty"`
 	Model            string    `json:"model"`
 	Transport        string    `json:"transport"`
 	TopP             *float64  `json:"top_p"`
@@ -46,15 +48,21 @@ func hasCodexTurnStateHeader(headers http.Header) bool {
 	return false
 }
 
-func (s *OpenAIGatewayService) recordCodexRouteObservation(accountID int64, sentModel string, result *OpenAIForwardResult) {
-	const model = "gpt-6.3-astra"
-	if !result.astra.Completed || result.UpstreamResponseModelConflict || sentModel != model ||
-		strings.TrimSpace(result.UpstreamResponseModel) != model {
-		return
+func verifiedAstraTurn(sentModel string, result *OpenAIForwardResult) bool {
+	if result == nil || !result.astra.Completed || result.UpstreamResponseModelConflict ||
+		sentModel != astraAffinityTargetModel || strings.TrimSpace(result.UpstreamResponseModel) != astraAffinityTargetModel {
+		return false
 	}
 	switch result.UpstreamTerminalEvent {
 	case "", "response.completed", "response.done":
+		return true
 	default:
+		return false
+	}
+}
+
+func (s *OpenAIGatewayService) recordCodexRouteObservation(accountID int64, sentModel string, result *OpenAIForwardResult) {
+	if !verifiedAstraTurn(sentModel, result) {
 		return
 	}
 	// Usage may be retried. Keep the admission bit on the result, never an ID in the ring.
@@ -64,7 +72,9 @@ func (s *OpenAIGatewayService) recordCodexRouteObservation(accountID int64, sent
 	a := result.astra
 	row := CodexRouteObservation{
 		AccountID:        accountID,
-		Model:            model,
+		Affinity:         result.astraAffinity,
+		ProxyID:          result.astraProxyID,
+		Model:            sentModel,
 		Transport:        "http",
 		TopP:             cloneAstraScalar(a.TopP),
 		SafetyBuffering:  cloneAstraScalar(a.SafetyBuffering),

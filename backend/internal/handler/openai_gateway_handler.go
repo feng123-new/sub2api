@@ -192,6 +192,40 @@ func openAIForwardSucceededForScheduling(result *service.OpenAIForwardResult) bo
 	return result.SucceededForScheduling()
 }
 
+// Only explicit conversations whose public and routed models agree can bias selection.
+func openAIResponsesAstraScope(c *gin.Context, apiKey *service.APIKey, platform, model, forwardModel string, media bool, body []byte) string {
+	if media || platform != service.PlatformOpenAI || model != forwardModel || clientRequestedModel(c, model) != model {
+		return ""
+	}
+	scope := service.AstraAffinityScope(c, apiKey, model)
+	if scope != "" {
+		// WS response.create frames can carry a trigger without a stream flag.
+		if isOpenAILegacyCompactPath(c) || service.HasCompactionTriggerInInput(body) {
+			return ""
+		}
+		if _, video, _ := openaivideo.Reference(body); video {
+			return ""
+		}
+	}
+	return scope
+}
+
+func openAIWSAstraExcludedTurn(model string, body []byte) bool {
+	return service.HasCompactionTriggerInInput(body) || openAIWSAstraMediaTurn(model, body)
+}
+
+func openAIWSAstraMediaTurn(model string, body []byte) bool {
+	_, video, _ := openaivideo.Reference(body)
+	return video || service.IsExplicitImageGenerationIntentValidated(EndpointResponses, model, body) ||
+		service.IsRequiredImageGenerationIntentForPlatform(EndpointResponses, model, body, service.PlatformOpenAI)
+}
+
+func cleanOpenAIAstraResult(c *gin.Context, result *service.OpenAIForwardResult, err error) bool {
+	return err == nil && result != nil && !result.ClientDisconnect && result.SucceededForScheduling() &&
+		!result.ImageEndpoint && result.ImageCount == 0 && result.VideoCount == 0 && result.AudioUsage == nil &&
+		c.Request.Context().Err() == nil && service.GetOpsCyberPolicy(c) == nil && service.GetOpsOpenAISafety(c) == nil
+}
+
 func openAIAccountScheduleModel(c *gin.Context, account *service.Account, forwardModel string, requireCompact bool, result *service.OpenAIForwardResult) string {
 	if result != nil {
 		if actual := strings.TrimSpace(result.UpstreamModel); actual != "" {
@@ -796,6 +830,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
+	astraScope := openAIResponsesAstraScope(c, apiKey, requestPlatform, reqModel, forwardModel, imageIntent || videoRead, body)
 	var (
 		requestPayloadHashComputed bool
 		requestPayloadHashValue    string
@@ -818,7 +853,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// Select account supporting the requested model
 		reqLog.Debug("openai.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			selectionCtx,
+			service.WithAstraAffinityScope(selectionCtx, astraScope),
 			apiKey.GroupID,
 			previousResponseID,
 			sessionHash,
@@ -1051,6 +1086,24 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		if slotResult != openAISlotAcquireOK {
 			return
+		}
+
+		// Slot admission may have refreshed the account. Keep the route local to this attempt.
+		if astraScope != "" && selection.Account.IsOpenAI() {
+			account = selection.Account
+		}
+		if astraScope != "" && account.IsAstraAffinityEligible() &&
+			openAIChannelForwardModel(attemptPolicy.Mapping, reqModel) == reqModel &&
+			service.ResolveOpenAIAccountUpstreamModelForRequest(account, reqModel, requireCompact) == reqModel {
+			account, err = h.gatewayService.ApplyAstraAffinity(attemptPolicy.AttemptCtx, selection.Account, astraScope, reqModel)
+			if err != nil {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				markOpsRoutingCapacityLimited(c)
+				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
+				return
+			}
 		}
 
 		// Forward request
@@ -1369,6 +1422,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				reqLog.Error("openai.forward_failed", fields...)
 				return
 			}
+		}
+		if astraScope != "" && cleanOpenAIAstraResult(c, result, err) {
+			h.gatewayService.RememberAstraAffinity(account, result)
 		}
 		if result != nil {
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
@@ -2992,6 +3048,11 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		return nil, openAISlotAcquireFailed
 	}
 
+	// Astra backup hits must not replace the normal sticky binding on any slot path.
+	if selection.AstraBackupHit {
+		sessionHash = ""
+	}
+
 	// 终检与准入后绑定使用选号结果携带的门：composite 等跨分组调度解析出的
 	// 门只存在于调度栈的局部 ctx，必须经选号结果重放到本函数的 ctx 上。
 	ctx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
@@ -3551,6 +3612,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = wsPricingCtx
 	wsPoolDenials := newCompositePoolPlatformDenials()
 	wsSelectionCtx := ctx
+	wsAstraScope := openAIResponsesAstraScope(c, apiKey, requestPlatform, reqModel, wsForwardModel, imageIntent || wsRouteModel != reqModel, firstMessage)
 
 	for {
 		if ctx.Err() != nil {
@@ -3563,7 +3625,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		schedulePreviousResponseCanMove := previousResponseCanMove && !strictPreviousResponseAffinity
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			wsSelectionCtx,
+			service.WithAstraAffinityScope(wsSelectionCtx, wsAstraScope),
 			apiKey.GroupID,
 			previousResponseID,
 			sessionHash,
@@ -3599,10 +3661,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		account := selection.Account
 		wsAttemptCtx := ctx
+		wsAttemptModel := wsForwardModel
 		if compositePoolAttemptPolicyApplies(c, apiKey) {
 			attemptPolicyWS := evaluateCompositePoolAttemptPolicy(
 				ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, account, wsRouteModel, false)
 			wsAttemptCtx = attemptPolicyWS.AttemptCtx
+			wsAttemptModel = openAIChannelForwardModel(attemptPolicyWS.Mapping, wsRouteModel)
 			if attemptPolicyWS.Failure.denied() {
 				releaseCompositePoolSelection(selection)
 				if attemptPolicyWS.Failure.deniesPlatform() {
@@ -3713,8 +3777,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
-			reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		if !selection.AstraBackupHit {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+				reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			}
+		}
+
+		// A proxy is fixed for the lifetime of this upstream connection, including retries.
+		if wsAstraScope != "" && wsAttemptModel == reqModel && selection.Account.IsAstraAffinityEligible() &&
+			selection.Account.GetMappedModel(wsAttemptModel) == reqModel &&
+			service.ResolveOpenAIAccountUpstreamModelForRequest(selection.Account, wsAttemptModel, false) == reqModel {
+			account, err = h.gatewayService.ApplyAstraAffinity(wsAttemptCtx, selection.Account, wsAstraScope, reqModel)
+			if err != nil {
+				releaseTurnSlots()
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
+				return
+			}
 		}
 
 		token, _, err := h.gatewayService.GetRequestCredential(ctx, c, account)
@@ -3828,6 +3906,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
+				if account.HasAstraProxyOverride() && openAIWSAstraExcludedTurn(model, payload) {
+					return newOpenAIWSUnsupportedModelSwitchError(model)
+				}
 				return nil
 			},
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
@@ -3846,6 +3927,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					routeModel = wsRouteModel
 				}
 				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(wsAttemptCtx, apiKey.GroupID, routeModel)
+				if account.HasAstraProxyOverride() && (model != reqModel || openAIChannelForwardModel(mapping, routeModel) != reqModel) {
+					return "", newOpenAIWSUnsupportedModelSwitchError(model)
+				}
 				mappedModelUnchanged := false
 				if previous := turnChannelMapping.Load(); previous != nil && previous.turn < turn {
 					mappedModelUnchanged = strings.TrimSpace(previous.mapping.MappedModel) == strings.TrimSpace(mapping.MappedModel)
@@ -3879,6 +3963,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
 				releaseTurnSlots()
+				if err := h.gatewayService.ValidateAstraAffinityRoute(wsAttemptCtx, account); err != nil {
+					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
+				}
 				// 非首轮 turn 需要重新抢占并发槽位，避免长连接空闲占槽。
 				userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(ctx, subject, apiKey.ID)
 				if err != nil {
@@ -3963,6 +4050,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if result == nil {
 					return
 				}
+				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
+				// The first frame and subsequent override turns were screened before forwarding.
+				if wsAstraScope != "" && !nativeV2 && !cyberBlockedThisConn && strings.TrimSpace(result.Model) == reqModel &&
+					openAIChannelForwardModel(turnMapping, turnRequestedModel) == reqModel && cleanOpenAIAstraResult(c, result, turnErr) &&
+					(turn == 1 || account.HasAstraProxyOverride() || !openAIWSAstraMediaTurn(turnRequestedModel, cyberBlockBody)) {
+					h.gatewayService.RememberAstraAffinity(account, result)
+				}
 				result.BillingModel = openAIWSTurnBillingModel(result, turnMapping, turnRequestedModel, turnUpstreamModel)
 				reqLog.Debug("openai.websocket_turn_billing",
 					zap.Int("turn", turn),
@@ -3986,7 +4080,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
@@ -4059,6 +4152,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if retryModModel == "" {
 						retryModModel = reqModel
 					}
+					// A replay can carry a later turn rather than the handshake request.
+					if wsAstraScope != "" && (retryModModel != reqModel || openAIWSAstraExcludedTurn(retryModModel, retryModPayload)) {
+						wsAstraScope = ""
+					}
 					if retryDecision := resetWSRetryAccountModeration(
 						c,
 						reqLog,
@@ -4082,6 +4179,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if waitForWSSameAccountRetry(account, failoverErr) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
+					}
+					// Same-account retries restart at turn one, bypassing later-turn validation.
+					if account.HasAstraProxyOverride() && (wsAstraScope == "" || h.gatewayService.ValidateAstraAffinityRoute(wsAttemptCtx, account) != nil) {
+						closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect")
+						return
 					}
 					if !ensureUserSlotHeld() {
 						return

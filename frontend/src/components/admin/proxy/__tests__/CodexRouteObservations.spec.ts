@@ -6,7 +6,8 @@ import { formatDateTime } from '@/utils/format'
 import CodexTicketPoolDialog from '../CodexTicketPoolDialog.vue'
 
 const { get, write } = vi.hoisted(() => ({ get: vi.fn(), write: vi.fn() }))
-vi.mock('@/api/client', () => ({ apiClient: { get, post: write, put: write, patch: write, delete: write } }))
+const put = vi.hoisted(() => vi.fn((...args: unknown[]) => write(...args)))
+vi.mock('@/api/client', () => ({ apiClient: { get, post: write, put, patch: write, delete: write } }))
 
 enableAutoUnmount(afterEach)
 const endpoint = '/admin/accounts/codex-route-observations'
@@ -102,5 +103,121 @@ describe('Codex route observations', () => {
     expect(wrapper.text()).not.toContain(matched.model)
     expect(wrapper.text()).toMatch(/no (recent )?observations/i)
     expect(write).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('Astra affinity', () => {
+  const account = { id: 42, name: 'Selected account', platform: 'openai', type: 'oauth' }
+  const affinityUrl = `/admin/accounts/${account.id}/astra-affinity`
+  const proxy = {
+    id: 83, name: 'Tokyo', protocol: 'socks5', host: 'proxy.invalid', port: 1080,
+    username: 'private-user', password: 'private-password', status: 'active', expires_at: null,
+    fallback_mode: 'none', expiry_warn_days: 7, created_at: matched.observed_at, updated_at: matched.observed_at
+  } as const
+  const proxies = [
+    { ...proxy, id: 12, name: 'Osaka' }, proxy,
+    { ...proxy, id: 26, name: 'Inactive exit', status: 'inactive' as const },
+    { ...proxy, id: 37, name: 'Expired exit', expires_at: '2000-01-01T00:00:00Z' }
+  ]
+
+  async function openAccount(items: unknown[], type = 'oauth', proxyIds: number[] = []) {
+    const settings = { enabled: false, proxy_ids: proxyIds, active_bindings: 5 }
+    get.mockImplementation(async (url: string) => {
+      if (url === endpoint) return { data: { capacity: 256, items } }
+      if (url === affinityUrl) return { data: settings }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    write.mockImplementation(async (_url: string, body: object) => ({ data: { ...settings, ...body } }))
+    const props = { show: false, account: { ...account, type }, proxies }
+    const wrapper = mount(CodexTicketPoolDialog, {
+      props,
+      global: {
+        plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+        stubs: { teleport: true }
+      }
+    })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('account scopes history and statistics to the selected account in the shared window', async () => {
+    const wrapper = await openAccount([
+      { ...matched, affinity: 'reused', proxy_id: 83 },
+      { ...observations[1], affinity: 'reused', proxy_id: 12 },
+      { ...observations[2], affinity: 'saved', proxy_id: 83 }
+    ])
+    const rows = wrapper.findAll('[data-testid="route-observation"]')
+    expect(rows.map(row => row.get('[data-field="account_id"]').text())).toEqual(['42', '42'])
+    expect(wrapper.text()).toContain(account.name)
+    expect(wrapper.find('[data-testid="route-account-filter"]').exists()).toBe(false)
+    expect(rows[0].get('[data-field="proxy_id"]').text()).toContain('83')
+    expect(rows[0].get('[data-field="affinity"]').text()).toMatch(/reus/i)
+    expect(rows[1].get('[data-field="affinity"]').text()).toMatch(/sav/i)
+    const stats = wrapper.get('[data-testid="route-stats"]')
+    expect(stats.get('[data-field="total"]').text()).toBe('2')
+    expect(stats.get('[data-field="matched"]').text()).toBe('1')
+    expect(stats.get('[data-field="reused"]').text()).toBe('1')
+    expect(stats.get('[data-field="active_bindings"]').text()).toBe('5')
+    expect(get.mock.calls.map(([url]) => url).sort()).toEqual([endpoint, affinityUrl].sort())
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('refreshes binding count with account history while preserving unsaved checkbox edits', async () => {
+    const wrapper = await openAccount([])
+    const bindings = () => wrapper.get('[data-field="active_bindings"]').text()
+    const enabled = () => wrapper.get<HTMLInputElement>('[data-testid="affinity-enabled"]')
+    const selected = () => wrapper.get<HTMLInputElement>('[data-testid="affinity-proxies"] input[value="83"]')
+    expect(bindings()).toBe('5')
+    await enabled().setValue(true)
+    await selected().setValue(true)
+
+    get.mockImplementation(async (url: string) => {
+      if (url === endpoint) return { data: { capacity: 256, items: [matched] } }
+      if (url === affinityUrl) return { data: { enabled: false, proxy_ids: [], active_bindings: 8 } }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+    await wrapper.get('[data-testid="route-refresh"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-field="account_id"]').text()).toBe(String(account.id))
+    expect(enabled().element.checked).toBe(true)
+    expect(selected().element.checked).toBe(true)
+    expect(write).not.toHaveBeenCalled()
+    expect(bindings()).toBe('8')
+  })
+
+  it('account enables affinity and saves an eligible existing proxy by ID while waiting for observations', async () => {
+    const wrapper = await openAccount([], 'apikey')
+    expect(wrapper.get('[role="status"]').text()).toMatch(/wait|await/i)
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="affinity-enabled"]')
+    expect(toggle.element.checked).toBe(false)
+    await toggle.setValue(true)
+    const pool = wrapper.get('[data-testid="affinity-proxies"]')
+    expect(pool.text()).toContain(proxy.name)
+    expect(pool.text()).toContain(String(proxy.id))
+    expect(pool.text()).not.toMatch(/Inactive exit|Expired exit/)
+    expect(wrapper.html()).not.toMatch(/private-user|private-password/)
+    await pool.get('input[type="checkbox"][value="83"]').setValue(true)
+    expect(write).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="affinity-save"]').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [83] })
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(get.mock.calls.every(([url]) => url === endpoint || url === affinityUrl)).toBe(true)
+  })
+
+  it('account can clear the saved pool to use the original proxy when only other accounts have observations', async () => {
+    const wrapper = await openAccount([observations[1]], 'oauth', [83])
+    expect(wrapper.find('[data-testid="route-observation"]').exists()).toBe(false)
+    expect(wrapper.get('[role="status"]').text()).toMatch(/wait|await/i)
+    await wrapper.get('[data-testid="affinity-enabled"]').setValue(true)
+    const selected = wrapper.get<HTMLInputElement>('[data-testid="affinity-proxies"] input[value="83"]')
+    expect(selected.element.checked).toBe(true)
+    await selected.setValue(false)
+    await wrapper.get('[data-testid="affinity-save"]').trigger('click')
+    await flushPromises()
+    expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [] })
   })
 })

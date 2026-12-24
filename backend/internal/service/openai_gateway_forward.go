@@ -1489,6 +1489,7 @@ func (s *OpenAIGatewayService) forward(
 		// Handle normal response
 		var usage *OpenAIUsage
 		var firstTokenMs *int
+		var clientDisconnected bool
 		responseID := ""
 		imageCount := 0
 		searchCount := 0
@@ -1564,6 +1565,7 @@ func (s *OpenAIGatewayService) forward(
 			}
 			usage = streamResult.usage
 			firstTokenMs = streamResult.firstTokenMs
+			clientDisconnected = streamResult.clientDisconnected
 			responseID = strings.TrimSpace(streamResult.responseID)
 			imageCount = streamResult.imageCount
 			imageOutputSizes = streamResult.imageOutputSizes
@@ -1638,6 +1640,7 @@ func (s *OpenAIGatewayService) forward(
 			OpenAIWSMode:                  false,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
+			ClientDisconnect:              clientDisconnected,
 		}
 		if imageCount > 0 {
 			forwardResult.ImageCount = imageCount

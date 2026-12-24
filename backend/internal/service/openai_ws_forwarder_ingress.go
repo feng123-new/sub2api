@@ -1488,6 +1488,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					Stream:                        reqStream,
 					OpenAIWSMode:                  true,
 					UpstreamTerminalEvent:         terminalEvent,
+					ClientDisconnect:              clientDisconnected,
 					ResponseHeaders:               lease.HandshakeHeaders(),
 					Duration:                      time.Since(turnStart),
 					FirstTokenMs:                  firstTokenMs,
@@ -1720,7 +1721,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return true
 	}
 	for {
-		if turn > 1 && !skipBeforeTurn && hooks != nil && hooks.BeforeRequest != nil {
+		if skipBeforeTurn {
+			if err := s.ValidateAstraAffinityRoute(ctx, account); err != nil {
+				return NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "upstream route changed; please reconnect", err)
+			}
+		} else if turn > 1 && hooks != nil && hooks.BeforeRequest != nil {
 			if err := hooks.BeforeRequest(turn, currentClientPayload, currentOriginalModel); err != nil {
 				return err
 			}
