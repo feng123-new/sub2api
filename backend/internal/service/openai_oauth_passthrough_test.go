@@ -3085,6 +3085,10 @@ func TestOpenAIGatewayService_OAuthPassthrough_CompactFallbackUpdatesUpstreamMod
 		Schedulable: true,
 	}
 
+	require.Empty(t, svc.resolveOpenAICompactFallbackModel(account, "gpt-5.5"))
+	account.Credentials["compact_model_mapping"] = map[string]any{"gpt-5.5": "gpt-5.4"}
+	require.Equal(t, "gpt-5.4", svc.resolveOpenAICompactFallbackModel(account, "gpt-5.5"))
+
 	body := []byte(`{"model":"gpt-5.5","stream":true,"instructions":"compact","input":[{"type":"compaction_trigger"}]}`)
 	result, err := svc.Forward(context.Background(), c, account, body)
 	require.NoError(t, err)
