@@ -2,9 +2,15 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -125,4 +131,76 @@ func TestEstimateOpenAIInputTokensCompleteResponsesAcceptsNestedToolAndTextShape
 	require.True(t, complete)
 	require.Empty(t, reason)
 	require.Positive(t, estimated)
+}
+
+func TestOpenAIUpstreamPolicyUsesOfficialSafetyHandling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tt := range []struct {
+		status     int
+		code       string
+		wantClient int
+	}{
+		{http.StatusBadRequest, "invalid_prompt", http.StatusBadRequest},
+		{http.StatusForbidden, "content_policy_violation", 0}, // Only the upstream mark is shared across formats.
+		{http.StatusBadRequest, "cyber_policy", http.StatusBadRequest},
+		{http.StatusBadGateway, "invalid_prompt", http.StatusBadRequest},
+		{http.StatusBadGateway, "content_policy_violation", http.StatusForbidden},
+	} {
+		for _, path := range []string{"responses", "compat"} {
+			t.Run(fmt.Sprintf("%s/%d/%s", path, tt.status, tt.code), func(t *testing.T) {
+				repo := &openAIAuthPolicyAccountRepo{}
+				cfg := &config.Config{}
+				svc := &OpenAIGatewayService{
+					cfg:              cfg,
+					accountRepo:      repo,
+					rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil),
+				}
+				account := &Account{ID: 901, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+				body := fmt.Sprintf(`{"error":{"type":"invalid_request_error","code":%q,"message":"Request blocked by policy"}}`, tt.code)
+				resp := &http.Response{
+					StatusCode: tt.status,
+					Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req-policy"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}
+
+				var err error
+				if path == "compat" {
+					_, err = svc.handleCompatErrorResponse(resp, c, account, writeChatCompletionsError)
+				} else {
+					_, err = svc.handleErrorResponse(c.Request.Context(), resp, c, account, nil)
+				}
+				require.Error(t, err)
+				var failover *UpstreamFailoverError
+				require.NotErrorAs(t, err, &failover)
+				require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(account, tt.status, "", []byte(body)))
+				require.False(t, shouldFailoverOpenAIPassthroughResponse(account, tt.status, []byte(body)))
+				require.Zero(t, repo.setErrorCalls)
+				require.Zero(t, repo.tempCalls)
+				require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+				if tt.wantClient != 0 {
+					require.Equal(t, tt.wantClient, rec.Code)
+				}
+
+				if tt.code == "cyber_policy" {
+					require.Nil(t, GetOpsOpenAISafety(c))
+					mark := GetOpsCyberPolicy(c)
+					require.NotNil(t, mark)
+					require.Equal(t, tt.code, mark.Code)
+					require.Equal(t, tt.status, mark.UpstreamStatus)
+					return
+				}
+				require.Nil(t, GetOpsCyberPolicy(c))
+				if tt.status != http.StatusBadGateway {
+					mark := GetOpsOpenAISafety(c)
+					require.NotNil(t, mark)
+					require.Equal(t, tt.code, mark.Code)
+					require.Equal(t, tt.status, mark.UpstreamStatus)
+					require.Equal(t, "req-policy", mark.UpstreamRequestID)
+				}
+			})
+		}
+	}
 }

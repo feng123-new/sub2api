@@ -42,6 +42,28 @@ func GetOpsUpstreamErrorClassification(c *gin.Context) string {
 	return strings.TrimSpace(value)
 }
 
+func openAICyberPolicyClientStatus(account *Account, upstreamStatus int) int {
+	if account != nil && account.Platform == PlatformGrok {
+		return upstreamStatus
+	}
+	if upstreamStatus == http.StatusBadRequest {
+		return http.StatusBadRequest
+	}
+	return http.StatusForbidden
+}
+
+func recordOpenAIPolicyFallback(c *gin.Context, account *Account, resp *http.Response, body []byte, policyHit bool) (openAIUpstreamPolicyRejection, bool) {
+	if policyHit || (account != nil && account.Platform == PlatformGrok) {
+		return openAIUpstreamPolicyRejection{}, false
+	}
+	rejection, hit := classifyOpenAIUpstreamPolicyRejection(resp.StatusCode, "", body)
+	if hit {
+		recordOpenAIUpstreamPolicyRejection(c, account, rejection, resp.StatusCode, resp.Header.Get("x-request-id"), body, false, truncateString(string(body), 2048))
+		MarkResponseCommitted(c)
+	}
+	return rejection, hit
+}
+
 func classifyOpenAIUpstreamPolicyRejection(upstreamStatus int, upstreamMsg string, body []byte) (openAIUpstreamPolicyRejection, bool) {
 	for _, value := range []string{
 		gjson.GetBytes(body, "error.code").String(),
