@@ -24,6 +24,7 @@ vi.mock('@/api/admin/accounts', async importOriginal => ({
 
 const idleProbe = {
   running: false, attempts: 0, successes: 0, matches: 0, proxy_id: 0, preferred_proxy_id: 0,
+  top_p_1_count: 0, top_p_098_count: 0, safety_false_count: 0, safety_true_count: 0, safety_missing_count: 0,
   duration_ms: 0, outcome: '', top_p: null, safety_buffering: null, last_checked_at: null, next_check_at: null
 }
 
@@ -525,6 +526,7 @@ describe('Astra affinity', () => {
     const match = '[data-testid="astra-probe-match"]'
     const healthy = {
       running: true, attempts: 3, successes: 2, matches: 1, proxy_id: 83, preferred_proxy_id: 83,
+      top_p_1_count: 1, top_p_098_count: 1, safety_false_count: 1, safety_true_count: 1, safety_missing_count: 0,
       duration_ms: 317, outcome: 'ok', top_p: 1, safety_buffering: false,
       last_checked_at: matched.observed_at, next_check_at: '2026-12-24T20:39:51Z'
     }
@@ -534,6 +536,45 @@ describe('Astra affinity', () => {
     })
     afterEach(() => {
       vi.useRealTimers()
+    })
+
+    const breakdown = '[data-testid="astra-probe-breakdown"]'
+    const metrics = {
+      top_p_1_count: /\b7\D*58\.3%/,
+      top_p_098_count: /\b5\D*41\.7%/,
+      safety_false_count: /\b6\D*50%/,
+      safety_true_count: /\b4\D*33\.3%/,
+      safety_missing_count: /\b2\D*16\.7%/,
+      matches: /\b3\D*25%/
+    }
+
+    it.each([
+      { locale: 'en', running: true, title: 'Successful probes this run' },
+      { locale: 'zh', running: false, title: '本轮成功响应分布' }
+    ])('probe breakdown uses successes and separates missing from false (running: $running)', async ({ locale, running, title }) => {
+      getAstraProbe.mockResolvedValue({
+        ...healthy, running, attempts: 15, successes: 12, matches: 3,
+        top_p_1_count: 7, top_p_098_count: 5, safety_false_count: 6, safety_true_count: 4, safety_missing_count: 2,
+        outcome: running ? 'ok' : 'stopped', next_check_at: running ? healthy.next_check_at : null
+      })
+      const wrapper = await openAccount([], 'oauth', [83], true, locale)
+      const panel = wrapper.get(breakdown)
+      expect(panel.isVisible()).toBe(true)
+      expect(panel.text()).toContain(title)
+      if (locale === 'zh') expect(panel.text()).toContain('未返回')
+      for (const [field, expected] of Object.entries(metrics)) {
+        expect(panel.get(`[data-field="${field}"]`).text()).toMatch(expected)
+      }
+    })
+
+    it('probe breakdown shows zero counts and a dash for every percentage without successes', async () => {
+      getAstraProbe.mockResolvedValue({ ...idleProbe, running: true, attempts: 2 })
+      const wrapper = await openAccount([], 'oauth', [83], true)
+      const panel = wrapper.get(breakdown)
+      expect(panel.text()).not.toMatch(/NaN|Infinity|%/)
+      for (const field of Object.keys(metrics)) {
+        expect(panel.get(`[data-field="${field}"]`).text()).toMatch(/\b0\D*—/)
+      }
     })
 
     it('never loads or runs a probe or shows controls in global observations, even when filtered', async () => {

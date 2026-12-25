@@ -224,6 +224,53 @@ func TestAstraProbeDeadlineWithoutTimelyResult(t *testing.T) {
 	}
 }
 
+func TestAstraProbeBreakdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, _ := newAstraMonitorFixture()
+		type counts struct {
+			attempts, successes, matches           int
+			topP1, topP098                         int
+			safetyFalse, safetyTrue, safetyMissing int
+		}
+		check := func(st AstraProbeStatus, want counts) {
+			t.Helper()
+			got := counts{st.Attempts, st.Successes, st.Matches, st.TopP1Count, st.TopP098Count,
+				st.SafetyFalseCount, st.SafetyTrueCount, st.SafetyMissingCount}
+			if got != want {
+				t.Fatalf("probe counts = %+v, want %+v", got, want)
+			}
+		}
+		steps := []struct {
+			result AstraProbeResult
+			want   counts
+		}{
+			{AstraProbeResult{Outcome: "ok", TopP: new(1.0)}, counts{1, 1, 0, 1, 0, 0, 0, 1}},
+			{AstraProbeResult{Outcome: "ok", TopP: new(0.98), SafetyBuffering: new(false)}, counts{2, 2, 0, 1, 1, 1, 0, 1}},
+			{AstraProbeResult{Outcome: "ok", TopP: new(1.0), SafetyBuffering: new(true)}, counts{3, 3, 0, 2, 1, 1, 1, 1}},
+			{AstraProbeResult{Outcome: "ok", TopP: new(1.0), SafetyBuffering: new(false)}, counts{4, 4, 1, 3, 1, 2, 1, 1}},
+			{AstraProbeResult{Outcome: "ok"}, counts{5, 5, 1, 3, 1, 2, 1, 2}},
+			{AstraProbeResult{Outcome: "network", TopP: new(1.0), SafetyBuffering: new(false)}, counts{6, 5, 1, 3, 1, 2, 1, 2}},
+		}
+		next := 0
+		st := startAstraMonitorTest(t, s, func(context.Context, *Account) AstraProbeResult {
+			result := steps[next].result
+			next++
+			return result
+		})
+		check(st, steps[0].want)
+		for _, step := range steps[1:] {
+			check(astraMonitorAfter(s, 15*time.Second), step.want)
+		}
+		check(s.StopAstraProbe(17), steps[len(steps)-1].want)
+		check(astraMonitorAfter(s, 0), steps[len(steps)-1].want)
+		restarted := startAstraMonitorTest(t, s, func(ctx context.Context, _ *Account) AstraProbeResult {
+			<-ctx.Done()
+			return AstraProbeResult{Outcome: "network"}
+		})
+		check(restarted, counts{})
+	})
+}
+
 func TestAstraProbeHealthyProxyIgnoresMetadata(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, original, _ := newAstraMonitorFixture()
@@ -258,7 +305,9 @@ func TestAstraProbeHealthyProxyIgnoresMetadata(t *testing.T) {
 		if err != nil || json.Unmarshal(data, &fields) != nil {
 			t.Fatal("cannot encode probe status")
 		}
-		keys := []string{"running", "attempts", "successes", "matches", "proxy_id", "preferred_proxy_id", "duration_ms", "outcome", "top_p", "safety_buffering", "last_checked_at", "next_check_at"}
+		keys := []string{"running", "attempts", "successes", "matches", "proxy_id", "preferred_proxy_id",
+			"top_p_1_count", "top_p_098_count", "safety_false_count", "safety_true_count", "safety_missing_count",
+			"duration_ms", "outcome", "top_p", "safety_buffering", "last_checked_at", "next_check_at"}
 		for _, key := range keys {
 			if fields[key] == nil {
 				t.Errorf("missing status field %q", key)

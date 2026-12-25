@@ -112,6 +112,16 @@
               data-testid="astra-probe-match" class="rounded-lg bg-primary-50 px-2 py-1 font-medium text-primary-800 dark:bg-primary-900/40 dark:text-primary-200"
             >{{ t('admin.accounts.astraProbe.match') }}</p>
           </div>
+          <section v-if="probe && (probe.running || probe.attempts > 0)" data-testid="astra-probe-breakdown"
+            class="space-y-1 rounded-lg bg-gray-50 p-2 dark:bg-dark-700">
+            <h5 class="font-semibold">{{ t('admin.accounts.astraProbe.breakdown') }}</h5>
+            <dl class="grid gap-x-4 gap-y-1 tabular-nums sm:grid-cols-2">
+              <div v-for="metric in probeBreakdown" :key="metric.field" class="flex min-w-0 flex-wrap justify-between gap-x-2">
+                <dt class="break-words text-gray-600 dark:text-gray-400">{{ metric.label }}</dt>
+                <dd :data-field="metric.field" class="font-medium">{{ metric.count }} ({{ metric.percent }})</dd>
+              </div>
+            </dl>
+          </section>
           <p class="text-gray-600 dark:text-gray-400">{{ t('admin.accounts.astraProbe.schedule') }}</p>
         </section>
       </div>
@@ -325,6 +335,24 @@ const probeFields = computed(() => {
     { label: t('admin.accounts.astraProbe.lastCheck'), value: result.last_checked_at && formatDateTime(result.last_checked_at), wide: true },
     { label: t('admin.accounts.astraProbe.nextCheck'), value: result.next_check_at && formatDateTime(result.next_check_at), wide: true }
   ]
+})
+
+const probeBreakdown = computed(() => {
+  const result = probe.value
+  if (!result) return []
+  const metrics = [
+    { field: 'top_p_1_count', label: 'top_p = 1' },
+    { field: 'top_p_098_count', label: 'top_p = 0.98' },
+    { field: 'safety_false_count', label: 'safety_buffering = false' },
+    { field: 'safety_true_count', label: 'safety_buffering = true' },
+    { field: 'safety_missing_count', label: `safety_buffering ${t('admin.accounts.astraProbe.missing')}` },
+    { field: 'matches', label: t('admin.accounts.astraProbe.jointMatches') }
+  ] as const
+  return metrics.map(({ field, label }) => {
+    const count = result[field]
+    const percent = result.successes ? `${Math.round(count * 1000 / result.successes) / 10}%` : '—'
+    return { field, label, count, percent }
+  })
 })
 
 // Only read status on a timer. The server owns model requests and their cadence.

@@ -19,18 +19,23 @@ const (
 )
 
 type AstraProbeStatus struct {
-	Running          bool       `json:"running"`
-	Attempts         int        `json:"attempts"`
-	Successes        int        `json:"successes"`
-	Matches          int        `json:"matches"`
-	ProxyID          int64      `json:"proxy_id"`
-	PreferredProxyID int64      `json:"preferred_proxy_id"`
-	DurationMS       int64      `json:"duration_ms"`
-	Outcome          string     `json:"outcome"`
-	TopP             *float64   `json:"top_p"`
-	SafetyBuffering  *bool      `json:"safety_buffering"`
-	LastCheckedAt    *time.Time `json:"last_checked_at"`
-	NextCheckAt      *time.Time `json:"next_check_at"`
+	Running            bool       `json:"running"`
+	Attempts           int        `json:"attempts"`
+	Successes          int        `json:"successes"`
+	Matches            int        `json:"matches"`
+	TopP1Count         int        `json:"top_p_1_count"`
+	TopP098Count       int        `json:"top_p_098_count"`
+	SafetyFalseCount   int        `json:"safety_false_count"`
+	SafetyTrueCount    int        `json:"safety_true_count"`
+	SafetyMissingCount int        `json:"safety_missing_count"`
+	ProxyID            int64      `json:"proxy_id"`
+	PreferredProxyID   int64      `json:"preferred_proxy_id"`
+	DurationMS         int64      `json:"duration_ms"`
+	Outcome            string     `json:"outcome"`
+	TopP               *float64   `json:"top_p"`
+	SafetyBuffering    *bool      `json:"safety_buffering"`
+	LastCheckedAt      *time.Time `json:"last_checked_at"`
+	NextCheckAt        *time.Time `json:"next_check_at"`
 }
 
 type astraProbeRegistry struct {
@@ -252,6 +257,22 @@ func (s *OpenAIGatewayService) runAstraProbe(ctx context.Context, id int64, ids 
 		switch result.Outcome {
 		case "ok":
 			st.Successes++
+			if st.TopP != nil {
+				switch *st.TopP {
+				case 1:
+					st.TopP1Count++
+				case 0.98:
+					st.TopP098Count++
+				}
+			}
+			switch {
+			case st.SafetyBuffering == nil:
+				st.SafetyMissingCount++
+			case *st.SafetyBuffering:
+				st.SafetyTrueCount++
+			default:
+				st.SafetyFalseCount++
+			}
 			if astraMetadataMatched(st.TopP, st.SafetyBuffering) {
 				st.Matches++
 			}

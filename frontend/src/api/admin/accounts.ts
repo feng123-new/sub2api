@@ -114,6 +114,11 @@ export interface AstraProbe {
   running: boolean
   attempts: number
   successes: number
+  top_p_1_count: number
+  top_p_098_count: number
+  safety_false_count: number
+  safety_true_count: number
+  safety_missing_count: number
   matches: number
   proxy_id: number
   preferred_proxy_id: number

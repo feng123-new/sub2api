@@ -143,11 +143,15 @@ func requireAstraProbeStatus(t *testing.T, w *httptest.ResponseRecorder, running
 	require.Zero(t, response.Code)
 	fields := []string{
 		"running", "attempts", "successes", "matches", "proxy_id", "preferred_proxy_id",
+		"top_p_1_count", "top_p_098_count", "safety_false_count", "safety_true_count", "safety_missing_count",
 		"duration_ms", "outcome", "top_p", "safety_buffering", "last_checked_at", "next_check_at",
 	}
 	require.Len(t, response.Data, len(fields))
 	for _, key := range fields {
 		require.Contains(t, response.Data, key)
+		if strings.HasSuffix(key, "_count") {
+			require.IsType(t, float64(0), response.Data[key], key)
+		}
 	}
 	assert.Equal(t, running, response.Data["running"])
 	return response.Data
@@ -159,7 +163,10 @@ func TestAstraProbeIdleAndIdempotentStop(t *testing.T) {
 			account := service.Account{Platform: service.PlatformOpenAI, Type: typ}
 			request := newAstraProbeRequest(t, account, &service.AstraAffinityPolicy{Enabled: true, ProxyIDs: []int64{9, 2}})
 			idle := requireAstraProbeStatus(t, request(http.MethodGet, ""), false)
-			for _, key := range []string{"attempts", "successes", "matches", "duration_ms"} {
+			for _, key := range []string{
+				"attempts", "successes", "matches", "duration_ms",
+				"top_p_1_count", "top_p_098_count", "safety_false_count", "safety_true_count", "safety_missing_count",
+			} {
 				assert.Equal(t, float64(0), idle[key], key)
 			}
 			for _, key := range []string{"proxy_id", "preferred_proxy_id"} {
