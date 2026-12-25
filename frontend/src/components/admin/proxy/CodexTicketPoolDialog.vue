@@ -116,6 +116,14 @@
         </section>
       </div>
 
+      <AstraRetentionPanel
+        v-if="account && scopeId != null" :key="scopeId"
+        :account-id="scopeId" :default-proxy-id="account.proxy_id" :affinity="saved"
+        :available="proxyState === 'loading' || proxyState === 'error' ? [] : available"
+        :proxy-label="proxyLabel" :saving="saving" :refresh="refresh + retentionRevision"
+        @busy="retentionBusy = $event" @released="activeBindings = $event"
+      />
+
       <div class="space-y-1 text-gray-600 dark:text-gray-300">
         <p>{{ t('admin.accounts.codexRoute.window', { count: capacity }) }}</p>
         <p class="text-xs leading-relaxed">{{ t('admin.accounts.codexRoute.rule') }}</p>
@@ -138,7 +146,7 @@
             :placeholder="t('admin.accounts.codexRoute.all')"
           />
         </label>
-        <button type="button" class="btn btn-secondary" data-testid="route-refresh" :disabled="loading || saving || probeBusy" @click="refresh++">
+        <button type="button" class="btn btn-secondary" data-testid="route-refresh" :disabled="loading || saving || probeBusy || retentionBusy" @click="refresh++">
           <Icon name="refresh" size="sm" class="mr-1.5" :class="{ 'animate-spin': loading }" />
           {{ t('common.refresh') }}
         </button>
@@ -221,6 +229,7 @@ import {
 } from '@/api/admin/accounts'
 import type { Proxy as AccountProxy } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import AstraRetentionPanel from './AstraRetentionPanel.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
 
@@ -253,6 +262,8 @@ const scopeId = computed(() => {
 const maxProxies = 16
 const draft = ref<Pick<AstraAffinity, 'enabled' | 'proxy_ids'> | null>(null)
 const activeBindings = ref<number>()
+const retentionBusy = ref(false)
+const retentionRevision = ref(0)
 let affinityVersion = 0
 const settingsFailed = ref(false)
 const settingsRetry = ref(0)
@@ -280,7 +291,7 @@ const poolReady = computed(() => {
 })
 const canStartProbe = computed(() => poolReady.value && probe.value?.running === false &&
   !probeError.value && !probeBusy.value && !saving.value)
-const canSave = computed(() => draft.value && !saving.value && !probeBusy.value && !unavailable.value.length &&
+const canSave = computed(() => draft.value && !saving.value && !probeBusy.value && !retentionBusy.value && !unavailable.value.length &&
   draft.value.proxy_ids.length <= maxProxies)
 const stats = computed(() => {
   const snapshot = loading.value || failed.value ? undefined : rows.value
@@ -355,6 +366,7 @@ watch(scopeId, (id, _, onCleanup) => {
   onCleanup(invalidateProbe)
   // Reset both operations before reading the next account, even if the old save is pending.
   saving.value = false
+  retentionBusy.value = false
   saveResult.value = null
   draft.value = null
   probe.value = null
@@ -411,6 +423,7 @@ async function saveAffinity() {
     draft.value = { enabled: settings.enabled, proxy_ids: [...settings.proxy_ids] }
     activeBindings.value = settings.active_bindings
     saveResult.value = 'success'
+    retentionRevision.value++
     // A changed pool cancels the job server-side. Discard the old route before re-reading it.
     probe.value = null
     probeError.value = null

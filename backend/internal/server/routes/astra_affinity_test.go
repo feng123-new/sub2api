@@ -5,6 +5,7 @@ package routes
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -49,6 +50,9 @@ func TestAstraAffinityAdminRoutes(t *testing.T) {
 		{http.MethodGet, "/probe"},
 		{http.MethodPost, "/probe"},
 		{http.MethodDelete, "/probe"},
+		{http.MethodGet, "/retention"},
+		{http.MethodPut, "/retention"},
+		{http.MethodDelete, "/retention/:binding_id"},
 	} {
 		method := tc.method
 		path := "/api/v1/admin/accounts/:id/astra-affinity" + tc.suffix
@@ -60,7 +64,8 @@ func TestAstraAffinityAdminRoutes(t *testing.T) {
 				t.Error("full admin access denied")
 			}
 			for auth, want := range map[string]int{"": http.StatusUnauthorized, "Bearer user-token": http.StatusForbidden} {
-				req := httptest.NewRequest(method, "/api/v1/admin/accounts/1/astra-affinity"+tc.suffix, nil)
+				suffix := strings.Replace(tc.suffix, ":binding_id", "0fa42b880bbecce351ed9a52c30da5a6", 1)
+				req := httptest.NewRequest(method, "/api/v1/admin/accounts/1/astra-affinity"+suffix, nil)
 				req.Header.Set("Authorization", auth)
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, req)

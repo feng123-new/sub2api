@@ -14,7 +14,7 @@ const (
 	astraProbeMaxJobs  = 16
 	astraProbeHistory  = 256
 	astraProbeRetry    = 15 * time.Second
-	astraProbeInterval = time.Minute
+	astraProbeInterval = 15 * time.Second
 	astraProbeTTL      = 3 * time.Minute
 )
 
@@ -104,11 +104,11 @@ func (s *OpenAIGatewayService) closeAstraProbes() {
 }
 
 // Serialize policy invalidation with admission, including starts still reading settings.
-func (s *OpenAIGatewayService) invalidateAstraPolicy(id int64) {
+func (s *OpenAIGatewayService) invalidateAstraPolicy(id int64, p AstraAffinityPolicy) {
 	r := &s.astraProbes
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s.ClearAstraBindings(id)
+	s.reconcileAstraBindings(id, p)
 	r.jobs[id].stop()
 	delete(r.jobs, id)
 }

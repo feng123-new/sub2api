@@ -71,6 +71,45 @@ export async function updateAstraAffinity(
   return data
 }
 
+export interface AstraBinding {
+  id: string
+  proxy_id: number
+  saved_at: string
+  last_used_at: string
+  reuse_count: number
+  expires_at: string
+}
+
+export interface AstraRetention {
+  items: AstraBinding[]
+  selected_id: string
+  current_id: string
+  auto_switch_seconds: number
+  next_switch_at: string | null
+}
+
+export async function getAstraRetention(accountId: number): Promise<AstraRetention> {
+  const { data } = await apiClient.get<AstraRetention>(`/admin/accounts/${accountId}/astra-affinity/retention`)
+  return data
+}
+
+export async function updateAstraRetention(
+  accountId: number,
+  { selected_id, auto_switch_seconds }: Pick<AstraRetention, 'selected_id' | 'auto_switch_seconds'>
+): Promise<AstraRetention> {
+  const { data } = await apiClient.put<AstraRetention>(`/admin/accounts/${accountId}/astra-affinity/retention`, {
+    selected_id, auto_switch_seconds
+  })
+  return data
+}
+
+export async function releaseAstraBinding(accountId: number, bindingId: string): Promise<AstraRetention> {
+  const { data } = await apiClient.delete<AstraRetention>(
+    `/admin/accounts/${accountId}/astra-affinity/retention/${encodeURIComponent(bindingId)}`
+  )
+  return data
+}
+
 export interface AstraProbe {
   running: boolean
   attempts: number
@@ -1270,6 +1309,9 @@ export const accountsAPI = {
   getCodexRouteObservations,
   getAstraAffinity,
   updateAstraAffinity,
+  getAstraRetention,
+  updateAstraRetention,
+  releaseAstraBinding,
   getAstraProbe,
   startAstraProbe,
   stopAstraProbe,

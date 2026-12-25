@@ -113,6 +113,8 @@ func (s *OpenAIGatewayService) SetAstraAffinityPolicy(ctx context.Context, id in
 	if s == nil || s.settingService == nil || s.settingService.settingRepo == nil {
 		return errors.New("Astra affinity settings unavailable")
 	}
+	s.astraBindings.settingsMu.Lock()
+	defer s.astraBindings.settingsMu.Unlock()
 	if len(p.ProxyIDs) > 0 {
 		pool, err := s.activeAstraAffinityProxies(ctx, p.ProxyIDs)
 		if err != nil {
@@ -129,7 +131,7 @@ func (s *OpenAIGatewayService) SetAstraAffinityPolicy(ctx context.Context, id in
 	if err := s.settingService.settingRepo.Set(ctx, astraAffinitySettingKey(id), string(value)); err != nil {
 		return err
 	}
-	s.invalidateAstraPolicy(id)
+	s.invalidateAstraPolicy(id, p)
 	return nil
 }
 
@@ -166,21 +168,13 @@ func (s *OpenAIGatewayService) ApplyAstraAffinity(ctx context.Context, account *
 		}
 		var chosen *Proxy
 		if boundAccount == account.ID {
-			for _, proxy := range pool {
-				if proxy.ID == boundProxy {
-					chosen = proxy
-					break
-				}
-			}
+			chosen = astraPoolProxy(pool, boundProxy)
 		}
-		// A health preference can only fill a miss in the live, authorized pool.
+		// Only a miss can inherit a proxy. The admitted account and scope stay local.
 		if chosen == nil {
-			preferred := s.AstraProbeStatus(account.ID).PreferredProxyID
-			for _, proxy := range pool {
-				if proxy.ID == preferred {
-					chosen = proxy
-					break
-				}
+			chosen, err = s.astraNewSessionProxy(ctx, account.ID, generation, pool, s.AstraProbeStatus(account.ID))
+			if err != nil {
+				return nil, err
 			}
 		}
 		if chosen == nil {
@@ -215,7 +209,7 @@ func (s *OpenAIGatewayService) ValidateAstraAffinityRoute(ctx context.Context, a
 	}
 	route := account.astraAffinity
 	if s == nil || !account.IsAstraAffinityEligible() || route == nil || account.ProxyID == nil || account.Proxy == nil ||
-		*account.ProxyID != route.proxyID || account.Proxy.ID != route.proxyID || account.astraGeneration != s.astraBindingGeneration(account.ID) {
+		*account.ProxyID != route.proxyID || account.Proxy.ID != route.proxyID || !s.astraRouteValid(account) {
 		return errAstraRouteRevoked
 	}
 	policy, err := s.AstraAffinityPolicy(ctx, account.ID)
@@ -227,8 +221,8 @@ func (s *OpenAIGatewayService) ValidateAstraAffinityRoute(ctx context.Context, a
 	if err != nil || len(active) != 1 || active[0].URL() != account.Proxy.URL() {
 		return errAstraRouteRevoked
 	}
-	// A policy save during either repository read also invalidates this turn.
-	if account.astraGeneration != s.astraBindingGeneration(account.ID) {
+	// Recheck after both reads: a sibling release need not revoke this route.
+	if !s.astraRouteValid(account) {
 		return errAstraRouteRevoked
 	}
 	return nil

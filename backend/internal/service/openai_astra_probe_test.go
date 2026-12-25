@@ -250,7 +250,7 @@ func TestAstraProbeHealthyProxyIgnoresMetadata(t *testing.T) {
 		if len(ids) != 1 || !st.Running || st.Outcome != "ok" || st.Attempts != 1 || st.Successes != 1 || st.Matches != 0 ||
 			st.ProxyID != ids[0] || st.PreferredProxyID != ids[0] || st.DurationMS != 25 || st.TopP == nil || *st.TopP != 0.5 ||
 			st.SafetyBuffering == nil || !*st.SafetyBuffering || st.LastCheckedAt == nil || !st.LastCheckedAt.Equal(time.Now()) ||
-			st.NextCheckAt == nil || !st.NextCheckAt.Equal(time.Now().Add(time.Minute)) {
+			st.NextCheckAt == nil || !st.NextCheckAt.Equal(st.LastCheckedAt.Add(15*time.Second)) {
 			t.Fatalf("nonmatching success = %v, %+v", ids, st)
 		}
 		data, err := json.Marshal(st)
@@ -267,7 +267,7 @@ func TestAstraProbeHealthyProxyIgnoresMetadata(t *testing.T) {
 		if len(fields) != len(keys) {
 			t.Error("status must expose only the public monitor fields")
 		}
-		astraMonitorAfter(s, time.Minute-time.Nanosecond)
+		astraMonitorAfter(s, 15*time.Second-time.Nanosecond)
 		if len(ids) != 1 {
 			t.Fatalf("early recheck after healthy response: %v", ids)
 		}
@@ -275,7 +275,7 @@ func TestAstraProbeHealthyProxyIgnoresMetadata(t *testing.T) {
 		if len(ids) != 2 || ids[1] != ids[0] || st.Matches != 1 || st.Successes != 2 || !st.Running {
 			t.Fatalf("passive count = %v, %+v", ids, st)
 		}
-		st = astraMonitorAfter(s, time.Minute)
+		st = astraMonitorAfter(s, 15*time.Second)
 		if len(ids) != 3 || ids[2] != ids[0] || st.Matches != 1 || st.Successes != 3 || st.TopP != nil || st.SafetyBuffering != nil || st.PreferredProxyID != ids[0] {
 			t.Fatalf("missing metadata = %v, %+v", ids, st)
 		}
@@ -346,7 +346,7 @@ func TestAstraProbePolicySaveInvalidatesInFlightCheck(t *testing.T) {
 			}
 			return AstraProbeResult{Outcome: "ok"}
 		})
-		astraMonitorAfter(s, time.Minute)
+		astraMonitorAfter(s, 15*time.Second)
 		if st.PreferredProxyID == 0 || pending == nil || pending.Err() != nil {
 			close(release)
 			t.Fatal("expected a healthy preference and an in-flight recheck")
@@ -386,7 +386,7 @@ func TestAstraProbeRevalidatesBeforeRecheck(t *testing.T) {
 				case "policy removed":
 					delete(settings.values, astraPolicyKey)
 				}
-				if st := astraMonitorAfter(s, time.Minute); st.Running || st.NextCheckAt != nil || st.Outcome != "unavailable" || st.PreferredProxyID != 0 || calls != 1 {
+				if st := astraMonitorAfter(s, 15*time.Second); st.Running || st.NextCheckAt != nil || st.Outcome != "unavailable" || st.PreferredProxyID != 0 || calls != 1 {
 					t.Fatalf("ineligible recheck: %+v, calls=%d", st, calls)
 				}
 			})

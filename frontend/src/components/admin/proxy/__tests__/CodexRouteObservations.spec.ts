@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import en from '@/i18n/locales/en'
+import zh from '@/i18n/locales/zh'
 import { formatDateTime } from '@/utils/format'
 import CodexTicketPoolDialog from '../CodexTicketPoolDialog.vue'
 
@@ -12,9 +13,13 @@ vi.mock('@/api/client', () => ({ apiClient: { get, post: write, put, patch: writ
 const { getAstraProbe, startAstraProbe, stopAstraProbe } = vi.hoisted(() => ({
   getAstraProbe: vi.fn(), startAstraProbe: vi.fn(), stopAstraProbe: vi.fn()
 }))
+const { getAstraRetention, updateAstraRetention, releaseAstraBinding } = vi.hoisted(() => ({
+  getAstraRetention: vi.fn(), updateAstraRetention: vi.fn(), releaseAstraBinding: vi.fn()
+}))
 vi.mock('@/api/admin/accounts', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/admin/accounts')>(),
-  getAstraProbe, startAstraProbe, stopAstraProbe
+  getAstraProbe, startAstraProbe, stopAstraProbe,
+  getAstraRetention, updateAstraRetention, releaseAstraBinding
 }))
 
 const idleProbe = {
@@ -38,6 +43,11 @@ const observations = [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  getAstraRetention.mockReset().mockResolvedValue({
+    items: [], selected_id: '', current_id: '', auto_switch_seconds: 300, next_switch_at: null
+  })
+  updateAstraRetention.mockReset()
+  releaseAstraBinding.mockReset()
   getAstraProbe.mockReset().mockResolvedValue(idleProbe)
   startAstraProbe.mockReset().mockImplementation(async () => {
     const running = { ...idleProbe, running: true }
@@ -145,7 +155,9 @@ describe('Astra affinity', () => {
     { ...proxy, id: 37, name: 'Expired exit', expires_at: '2000-01-01T00:00:00Z' }
   ]
 
-  async function openAccount(items: unknown[], type = 'oauth', proxyIds: number[] = [], enabled = false) {
+  async function openAccount(
+    items: unknown[], type = 'oauth', proxyIds: number[] = [], enabled = false, locale = 'en'
+  ) {
     const settings = { enabled, proxy_ids: proxyIds, active_bindings: 5 }
     get.mockImplementation(async (url: string) => {
       if (url === endpoint) return { data: { capacity: 256, items } }
@@ -157,7 +169,7 @@ describe('Astra affinity', () => {
     const wrapper = mount(CodexTicketPoolDialog, {
       props,
       global: {
-        plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+        plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
         stubs: { teleport: true }
       }
     })
@@ -243,6 +255,267 @@ describe('Astra affinity', () => {
     await wrapper.get('[data-testid="affinity-save"]').trigger('click')
     await flushPromises()
     expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [] })
+  })
+
+  describe('Astra retention', () => {
+    const panel = '[data-testid="astra-retention"]'
+    const entry = '[data-testid="retention-entry"]'
+    const select = '[data-testid="retention-select"]'
+    const release = '[data-testid="retention-release"]'
+    const auto = '[data-testid="retention-auto"]'
+    const interval = '[data-testid="retention-interval"]'
+    const apply = '[data-testid="retention-apply"]'
+    const refresh = '[data-testid="retention-refresh"]'
+    const tokyo = {
+      id: 'ab31cdef0123456789abcdef0123a8f1', proxy_id: 83, reuse_count: 47,
+      saved_at: '2026-12-24T19:04:11Z', last_used_at: '2026-12-24T20:33:19Z',
+      expires_at: '2026-12-24T21:33:19Z'
+    }
+    const osaka = {
+      id: 'cd42fedcba9876543210fedcba98b9e2', proxy_id: 12, reuse_count: 68,
+      saved_at: '2026-12-24T19:16:14Z', last_used_at: '2026-12-24T20:37:22Z',
+      expires_at: '2026-12-24T21:37:22Z'
+    }
+    const pool = {
+      items: [tokyo, osaka], selected_id: '', current_id: osaka.id, auto_switch_seconds: 300,
+      next_switch_at: '2026-12-24T20:39:28Z'
+    }
+    const openPool = (type = 'oauth') => openAccount([{ ...matched, proxy_id: 83 }], type, [83, 12], true, 'zh')
+    type Dialog = Awaited<ReturnType<typeof openPool>>
+    function row(wrapper: Dialog, name: string) {
+      const found = wrapper.findAll(entry).find(item => item.text().includes(name))
+      if (!found) throw new Error(`Missing retention entry for ${name}`)
+      return found
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date(matched.observed_at) })
+      getAstraRetention.mockResolvedValue(pool)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('shows retention before history with masked IDs, proxy details and a live countdown', async () => {
+      const wrapper = await openPool()
+      expect(getAstraRetention.mock.calls).toEqual([[account.id]])
+      const section = wrapper.get(panel)
+      expect(section.isVisible()).toBe(true)
+      expect(section.text()).toContain('粘性对话保留池')
+      expect(section.element.compareDocumentPosition(wrapper.get('[data-testid="route-stats"]').element)
+        & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(section.findAll(entry)).toHaveLength(2)
+      for (const [name, item] of [['Tokyo', tokyo], ['Osaka', osaka]] as const) {
+        const text = row(wrapper, name).text()
+        expect(text).toContain(String(item.proxy_id))
+        expect(text).toMatch(new RegExp(`${item.id.slice(0, 4)}|${item.id.slice(-4)}`))
+        expect(section.html()).not.toContain(item.id)
+        expect(text).toContain(formatDateTime(item.saved_at))
+        expect(text).toContain(formatDateTime(item.last_used_at))
+        expect(text).toMatch(new RegExp(`复用\\D*${item.reuse_count}(?!\\d)`))
+      }
+      expect(section.html()).not.toMatch(/private-user|private-password/)
+      expect(row(wrapper, 'Osaka').text()).toMatch(/当前|生效/)
+      expect(section.text()).toMatch(/剩余|倒计时|下次切换/)
+      expect(section.text()).toMatch(/37\s*(秒|s)|00:37/)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(section.text()).toMatch(/36\s*(秒|s)|00:36/)
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+    })
+
+    it('selects and switches retention routes for new conversations only, then returns to auto', async () => {
+      const wrapper = await openPool('apikey')
+      const section = wrapper.get(panel)
+      expect(section.text()).toMatch(/同一?账号|本账号|当前账号|该账号/)
+      expect(section.text()).toMatch(/显式/)
+      expect(section.text()).toMatch(/新(?:对话|会话)/)
+      expect(section.text()).toMatch(/(?:已有|现有|原有|当前|旧)(?:对话|会话).{0,24}(?:不变|不受影响|粘性|亲和|保持|继续)/)
+      expect(section.text()).toMatch(/不(?:会)?复制.{0,24}(?:会话|对话|session).{0,20}(?:令牌|token)/i)
+      // The matching Tokyo observation must not override the server's current Osaka route.
+      expect(row(wrapper, 'Osaka').text()).toMatch(/当前|生效/)
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      for (const [name, item] of [['Tokyo', tokyo], ['Osaka', osaka]] as const) {
+        const manual = { ...pool, selected_id: item.id, current_id: item.id, next_switch_at: null }
+        updateAstraRetention.mockResolvedValueOnce(manual)
+        getAstraRetention.mockResolvedValue(manual)
+        await row(wrapper, name).get(select).trigger('click')
+        await flushPromises()
+        expect(updateAstraRetention).toHaveBeenLastCalledWith(account.id, {
+          selected_id: item.id, auto_switch_seconds: 300
+        })
+        expect(row(wrapper, name).text()).toMatch(/已选|手动|当前|生效/)
+      }
+      updateAstraRetention.mockResolvedValueOnce(pool)
+      getAstraRetention.mockResolvedValue(pool)
+      await section.get(auto).trigger('click')
+      await flushPromises()
+      expect(updateAstraRetention).toHaveBeenCalledTimes(3)
+      expect(updateAstraRetention).toHaveBeenLastCalledWith(account.id, { selected_id: '', auto_switch_seconds: 300 })
+      expect(section.text()).toMatch(/37\s*(秒|s)|00:37/)
+      expect(wrapper.props('account')).toMatchObject({ proxy_id: 12 })
+      expect(releaseAstraBinding).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('prevents retention writes until affinity is enabled', async () => {
+      const wrapper = await openAccount([], 'oauth', [83], false)
+      const save = () => wrapper.get<HTMLButtonElement>(apply)
+      await wrapper.get(interval).setValue('15')
+      expect(save().element.disabled).toBe(true)
+      await save().trigger('click')
+
+      await wrapper.get('[data-testid="affinity-enabled"]').setValue(true)
+      expect(save().element.disabled).toBe(true)
+      await save().trigger('click')
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+
+      await wrapper.get('[data-testid="affinity-save"]').trigger('click')
+      await flushPromises()
+      expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [83] })
+      expect(save().element.disabled).toBe(false)
+    })
+
+    it('persists retention seconds including off and both limits independently of the probe', async () => {
+      const wrapper = await openPool()
+      const seconds = () => wrapper.get<HTMLInputElement>(interval)
+      expect(seconds().element.value).toBe('300')
+      for (const value of ['-1', '14', '15.5', '86401']) {
+        await seconds().setValue(value)
+        await wrapper.get(apply).trigger('click')
+        await flushPromises()
+        expect(updateAstraRetention).not.toHaveBeenCalled()
+      }
+      for (const value of [15, 86400, 0]) {
+        const saved = {
+          ...pool, auto_switch_seconds: value,
+          next_switch_at: value ? new Date(Date.now() + value * 1000).toISOString() : null
+        }
+        await seconds().setValue(String(value))
+        updateAstraRetention.mockResolvedValueOnce(saved)
+        await wrapper.get(apply).trigger('click')
+        await flushPromises()
+        expect(updateAstraRetention).toHaveBeenLastCalledWith(account.id, { selected_id: '', auto_switch_seconds: value })
+        getAstraRetention.mockResolvedValue(saved)
+        await wrapper.setProps({ show: false })
+        await wrapper.setProps({ show: true })
+        await flushPromises()
+        expect(seconds().element.value).toBe(String(value))
+      }
+      expect(updateAstraRetention).toHaveBeenCalledTimes(3)
+      expect(wrapper.get(panel).text()).toMatch(/关闭|停用|不自动切换/)
+      expect(startAstraProbe).not.toHaveBeenCalled()
+      expect(stopAstraProbe).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('waits for two distinct available retention proxies and refreshes without selecting a match', async () => {
+      getAstraRetention.mockResolvedValue({
+        ...pool, items: [tokyo, { ...osaka, proxy_id: 83 }], current_id: tokyo.id, next_switch_at: null
+      })
+      const wrapper = await openPool()
+      const section = wrapper.get(panel)
+      expect(section.findAll(entry)).toHaveLength(2)
+      expect(section.text()).toMatch(/(?:至少|需要|不足).{0,16}(?:2|两).{0,16}代理/)
+      await vi.advanceTimersByTimeAsync(301_000)
+      expect(section.text()).not.toContain('Osaka')
+      getAstraRetention.mockClear().mockResolvedValue(pool)
+      await section.get(refresh).trigger('click')
+      await flushPromises()
+      expect(getAstraRetention.mock.calls).toEqual([[account.id]])
+      expect(row(wrapper, 'Osaka').text()).toMatch(/当前|生效/)
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      expect(releaseAstraBinding).not.toHaveBeenCalled()
+    })
+
+    it('releases only the chosen retention binding and renders the returned pool', async () => {
+      getAstraRetention.mockResolvedValue({ ...pool, selected_id: osaka.id, next_switch_at: null })
+      const wrapper = await openPool()
+      const remaining = { ...pool, items: [tokyo], current_id: tokyo.id, next_switch_at: null }
+      releaseAstraBinding.mockResolvedValueOnce(remaining)
+      getAstraRetention.mockResolvedValue(remaining)
+      await row(wrapper, 'Osaka').get(release).trigger('click')
+      await flushPromises()
+      expect(releaseAstraBinding.mock.calls).toEqual([[account.id, osaka.id]])
+      expect(wrapper.findAll(entry)).toHaveLength(1)
+      expect(row(wrapper, 'Tokyo').text()).toMatch(/当前|生效/)
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('omits retention reads and controls from global observations even after filtering', async () => {
+      const wrapper = await openDialog()
+      expect(wrapper.find(panel).exists()).toBe(false)
+      await wrapper.get('[data-testid="route-account-filter"]').setValue('42')
+      await wrapper.get('[data-testid="route-refresh"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(wrapper.find(`${panel}, [data-testid^="retention-"]`).exists()).toBe(false)
+      expect(getAstraRetention).not.toHaveBeenCalled()
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      expect(releaseAstraBinding).not.toHaveBeenCalled()
+    })
+
+    it.each(['close', 'switch', 'unmount'])('discards stale retention polling on %s', async action => {
+      const wrapper = await openPool()
+      expect(getAstraRetention).toHaveBeenCalledWith(account.id)
+      getAstraRetention.mockClear()
+      let resolveOld!: (snapshot: typeof pool) => void
+      const pending = new Promise<typeof pool>(resolve => { resolveOld = resolve })
+      getAstraRetention.mockImplementationOnce(() => pending)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getAstraRetention).toHaveBeenCalledWith(account.id)
+      getAstraRetention.mockClear()
+      if (action === 'switch') {
+        const other = { ...account, id: 142, name: 'Other account' }
+        get.mockImplementation(async (url: string) => {
+          if (url === endpoint) return { data: { capacity: 256, items: [] } }
+          if (url === `/admin/accounts/${other.id}/astra-affinity`) {
+            return { data: { enabled: true, proxy_ids: [12], active_bindings: 0 } }
+          }
+          throw new Error(`Unexpected GET ${url}`)
+        })
+        getAstraRetention.mockResolvedValue({
+          items: [], selected_id: '', current_id: '', auto_switch_seconds: 0, next_switch_at: null
+        })
+        await wrapper.setProps({ account: other })
+        await flushPromises()
+        expect(getAstraRetention).toHaveBeenCalledWith(other.id)
+      } else if (action === 'close') {
+        await wrapper.setProps({ show: false })
+      } else {
+        wrapper.unmount()
+      }
+      resolveOld(pool)
+      await flushPromises()
+      if (action === 'switch') {
+        expect(wrapper.findAll(entry)).toHaveLength(0)
+        expect(wrapper.get<HTMLInputElement>(interval).element.value).toBe('0')
+      }
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(getAstraRetention).not.toHaveBeenCalledWith(account.id)
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      expect(releaseAstraBinding).not.toHaveBeenCalled()
+    })
+
+    it('provides named, keyboard-accessible retention controls and numeric input on mobile', async () => {
+      getAstraRetention.mockResolvedValue({ ...pool, selected_id: osaka.id, next_switch_at: null })
+      const wrapper = await openPool()
+      const section = wrapper.get(panel)
+      const input = section.get<HTMLInputElement>(interval).element
+      expect(input.type === 'number' || input.inputMode === 'numeric').toBe(true)
+      const label = input.getAttribute('aria-label') || input.labels?.[0]?.textContent
+      expect(label).toMatch(/秒/)
+      for (const selector of [select, release, auto, apply, refresh]) {
+        const controls = section.findAll<HTMLButtonElement>(selector)
+        expect(controls).toHaveLength(selector === select || selector === release ? 2 : 1)
+        for (const control of controls) {
+          expect(control.isVisible()).toBe(true)
+          expect(control.element.tagName).toBe('BUTTON')
+          expect(control.element.tabIndex).toBeGreaterThanOrEqual(0)
+          expect(control.attributes('aria-label') || control.text()).toMatch(/\S/)
+        }
+      }
+    })
   })
 
   describe('Astra monitor', () => {
