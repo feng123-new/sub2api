@@ -129,7 +129,7 @@ func (s *OpenAIGatewayService) SetAstraAffinityPolicy(ctx context.Context, id in
 	if err := s.settingService.settingRepo.Set(ctx, astraAffinitySettingKey(id), string(value)); err != nil {
 		return err
 	}
-	s.ClearAstraBindings(id)
+	s.invalidateAstraPolicy(id)
 	return nil
 }
 
@@ -168,6 +168,16 @@ func (s *OpenAIGatewayService) ApplyAstraAffinity(ctx context.Context, account *
 		if boundAccount == account.ID {
 			for _, proxy := range pool {
 				if proxy.ID == boundProxy {
+					chosen = proxy
+					break
+				}
+			}
+		}
+		// A health preference can only fill a miss in the live, authorized pool.
+		if chosen == nil {
+			preferred := s.AstraProbeStatus(account.ID).PreferredProxyID
+			for _, proxy := range pool {
+				if proxy.ID == preferred {
 					chosen = proxy
 					break
 				}

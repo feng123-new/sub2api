@@ -71,6 +71,36 @@ export async function updateAstraAffinity(
   return data
 }
 
+export interface AstraProbe {
+  running: boolean
+  attempts: number
+  successes: number
+  matches: number
+  proxy_id: number
+  preferred_proxy_id: number
+  duration_ms: number
+  outcome: '' | 'ok' | 'network' | 'upstream' | 'invalid_response' | 'rate_limited' | 'rejected' | 'unavailable' | 'stopped'
+  top_p: number | null
+  safety_buffering: boolean | null
+  last_checked_at: string | null
+  next_check_at: string | null
+}
+
+export async function getAstraProbe(id: number): Promise<AstraProbe> {
+  const { data } = await apiClient.get<AstraProbe>(`/admin/accounts/${id}/astra-affinity/probe`)
+  return data
+}
+
+export async function startAstraProbe(id: number): Promise<AstraProbe> {
+  const { data } = await apiClient.post<AstraProbe>(`/admin/accounts/${id}/astra-affinity/probe`)
+  return data
+}
+
+export async function stopAstraProbe(id: number): Promise<AstraProbe> {
+  const { data } = await apiClient.delete<AstraProbe>(`/admin/accounts/${id}/astra-affinity/probe`)
+  return data
+}
+
 export interface CodexRouteObservations {
   capacity: number
   items: CodexRouteObservation[]
@@ -1240,6 +1270,9 @@ export const accountsAPI = {
   getCodexRouteObservations,
   getAstraAffinity,
   updateAstraAffinity,
+  getAstraProbe,
+  startAstraProbe,
+  stopAstraProbe,
   getCodexTicketHistory,
   list,
   listWithEtag,

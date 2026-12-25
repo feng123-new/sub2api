@@ -43,9 +43,16 @@ func TestAstraAffinityAdminRoutes(t *testing.T) {
 	}
 	scoped.Rules = []adminaccess.Rule{rule}
 
-	const path = "/api/v1/admin/accounts/:id/astra-affinity"
-	for _, method := range []string{http.MethodGet, http.MethodPut} {
-		t.Run(method, func(t *testing.T) {
+	for _, tc := range []struct{ method, suffix string }{
+		{http.MethodGet, ""},
+		{http.MethodPut, ""},
+		{http.MethodGet, "/probe"},
+		{http.MethodPost, "/probe"},
+		{http.MethodDelete, "/probe"},
+	} {
+		method := tc.method
+		path := "/api/v1/admin/accounts/:id/astra-affinity" + tc.suffix
+		t.Run(method+tc.suffix, func(t *testing.T) {
 			if adminaccess.RouteAllowed(scoped, method, path) {
 				t.Error("scoped permissions granted affinity access")
 			}
@@ -53,7 +60,7 @@ func TestAstraAffinityAdminRoutes(t *testing.T) {
 				t.Error("full admin access denied")
 			}
 			for auth, want := range map[string]int{"": http.StatusUnauthorized, "Bearer user-token": http.StatusForbidden} {
-				req := httptest.NewRequest(method, "/api/v1/admin/accounts/1/astra-affinity", nil)
+				req := httptest.NewRequest(method, "/api/v1/admin/accounts/1/astra-affinity"+tc.suffix, nil)
 				req.Header.Set("Authorization", auth)
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, req)

@@ -9,6 +9,19 @@ const { get, write } = vi.hoisted(() => ({ get: vi.fn(), write: vi.fn() }))
 const put = vi.hoisted(() => vi.fn((...args: unknown[]) => write(...args)))
 vi.mock('@/api/client', () => ({ apiClient: { get, post: write, put, patch: write, delete: write } }))
 
+const { getAstraProbe, startAstraProbe, stopAstraProbe } = vi.hoisted(() => ({
+  getAstraProbe: vi.fn(), startAstraProbe: vi.fn(), stopAstraProbe: vi.fn()
+}))
+vi.mock('@/api/admin/accounts', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/admin/accounts')>(),
+  getAstraProbe, startAstraProbe, stopAstraProbe
+}))
+
+const idleProbe = {
+  running: false, attempts: 0, successes: 0, matches: 0, proxy_id: 0, preferred_proxy_id: 0,
+  duration_ms: 0, outcome: '', top_p: null, safety_buffering: null, last_checked_at: null, next_check_at: null
+}
+
 enableAutoUnmount(afterEach)
 const endpoint = '/admin/accounts/codex-route-observations'
 const matched = {
@@ -25,6 +38,17 @@ const observations = [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  getAstraProbe.mockReset().mockResolvedValue(idleProbe)
+  startAstraProbe.mockReset().mockImplementation(async () => {
+    const running = { ...idleProbe, running: true }
+    getAstraProbe.mockResolvedValue(running)
+    return running
+  })
+  stopAstraProbe.mockReset().mockImplementation(async () => {
+    const stopped = { ...idleProbe, outcome: 'stopped' }
+    getAstraProbe.mockResolvedValue(stopped)
+    return stopped
+  })
   get.mockImplementation(async (url: string) => {
     // Let the old dialog finish loading so failures describe the visible pool behavior.
     if (url === '/admin/proxies/codex-ticket-pool') return { data: { mode: 'all', proxy_ids: [] } }
@@ -121,15 +145,15 @@ describe('Astra affinity', () => {
     { ...proxy, id: 37, name: 'Expired exit', expires_at: '2000-01-01T00:00:00Z' }
   ]
 
-  async function openAccount(items: unknown[], type = 'oauth', proxyIds: number[] = []) {
-    const settings = { enabled: false, proxy_ids: proxyIds, active_bindings: 5 }
+  async function openAccount(items: unknown[], type = 'oauth', proxyIds: number[] = [], enabled = false) {
+    const settings = { enabled, proxy_ids: proxyIds, active_bindings: 5 }
     get.mockImplementation(async (url: string) => {
       if (url === endpoint) return { data: { capacity: 256, items } }
       if (url === affinityUrl) return { data: settings }
       throw new Error(`Unexpected GET ${url}`)
     })
     write.mockImplementation(async (_url: string, body: object) => ({ data: { ...settings, ...body } }))
-    const props = { show: false, account: { ...account, type }, proxies }
+    const props = { show: false, account: { ...account, type, proxy_id: 12 }, proxies }
     const wrapper = mount(CodexTicketPoolDialog, {
       props,
       global: {
@@ -219,5 +243,159 @@ describe('Astra affinity', () => {
     await wrapper.get('[data-testid="affinity-save"]').trigger('click')
     await flushPromises()
     expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [] })
+  })
+
+  describe('Astra monitor', () => {
+    const start = '[data-testid="astra-probe-start"]'
+    const stop = '[data-testid="astra-probe-stop"]'
+    const status = '[data-testid="astra-probe-status"]'
+    const match = '[data-testid="astra-probe-match"]'
+    const healthy = {
+      running: true, attempts: 3, successes: 2, matches: 1, proxy_id: 83, preferred_proxy_id: 83,
+      duration_ms: 317, outcome: 'ok', top_p: 1, safety_buffering: false,
+      last_checked_at: matched.observed_at, next_check_at: '2026-12-24T20:39:51Z'
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date(matched.observed_at) })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('never loads or runs a probe or shows controls in global observations, even when filtered', async () => {
+      const wrapper = await openDialog()
+      expect(wrapper.find('[data-testid^="astra-probe-"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="route-account-filter"]').setValue('42')
+      await wrapper.get('[data-testid="route-refresh"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(wrapper.find('[data-testid^="astra-probe-"]').exists()).toBe(false)
+      expect(getAstraProbe).not.toHaveBeenCalled()
+      expect(startAstraProbe).not.toHaveBeenCalled()
+      expect(stopAstraProbe).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('disables probe start until enabled affinity and a nonempty pool are both saved', async () => {
+      const wrapper = await openAccount([], 'apikey', [83])
+      const disabled = () => wrapper.get<HTMLButtonElement>(start).element.matches(':disabled')
+      expect(disabled()).toBe(true)
+      await wrapper.get('[data-testid="affinity-enabled"]').setValue(true)
+      expect(disabled()).toBe(true)
+      const selected = '[data-testid="affinity-proxies"] input[value="83"]'
+      await wrapper.get(selected).setValue(false)
+      await wrapper.get('[data-testid="affinity-save"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(put).toHaveBeenLastCalledWith(affinityUrl, { enabled: true, proxy_ids: [] })
+      expect(disabled()).toBe(true)
+      await wrapper.get(selected).setValue(true)
+      expect(disabled()).toBe(true)
+      await wrapper.get('[data-testid="affinity-save"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(put).toHaveBeenLastCalledWith(affinityUrl, { enabled: true, proxy_ids: [83] })
+      expect(disabled()).toBe(false)
+      expect(startAstraProbe).not.toHaveBeenCalled()
+    })
+
+    it.each(['oauth', 'apikey'])('starts and stops a quota-consuming probe only on explicit %s account clicks', async type => {
+      const wrapper = await openAccount([], type, [83], true)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(getAstraProbe).toHaveBeenCalledWith(account.id)
+      expect(wrapper.text()).toMatch(/quota/i)
+      expect(startAstraProbe).not.toHaveBeenCalled()
+      expect(stopAstraProbe).not.toHaveBeenCalled()
+      await wrapper.get(start).trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(startAstraProbe.mock.calls).toEqual([[account.id]])
+      expect(wrapper.get(status).text()).toMatch(/running|monitoring/i)
+      expect(stopAstraProbe).not.toHaveBeenCalled()
+      await wrapper.get(stop).trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stopAstraProbe.mock.calls).toEqual([[account.id]])
+      expect(wrapper.get<HTMLButtonElement>(start).element.matches(':disabled')).toBe(false)
+      const reads = getAstraProbe.mock.calls.length
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(getAstraProbe).toHaveBeenCalledTimes(reads)
+      expect(startAstraProbe).toHaveBeenCalledTimes(1)
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('shows the account default and preferred healthy proxy separately and treats a probe match as an alert only', async () => {
+      getAstraProbe.mockResolvedValue(healthy)
+      const wrapper = await openAccount([], 'oauth', [83], true)
+      const summary = () => wrapper.get(status).text()
+      expect(summary()).toMatch(/(?:default|original|account)\D*?(?:Osaka|#?12\b)/i)
+      expect(summary()).toMatch(/(?:preferred|healthy|selected)\D*?(?:Tokyo|#?83\b)/i)
+      expect(wrapper.get(match).text()).toMatch(/match/i)
+      expect(wrapper.get(match).text()).not.toMatch(/no match|unmatched/i)
+      expect(wrapper.get<HTMLButtonElement>(stop).element.matches(':disabled')).toBe(false)
+      const reads = getAstraProbe.mock.calls.length
+      // A later non-match must not keep the alert just because the cumulative match count is positive.
+      getAstraProbe.mockResolvedValue({ ...healthy, attempts: 4, successes: 3, top_p: 0 })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getAstraProbe.mock.calls.length).toBeGreaterThan(reads)
+      expect(wrapper.find(match).exists()).toBe(false)
+      expect(wrapper.get<HTMLButtonElement>(stop).element.matches(':disabled')).toBe(false)
+      expect(wrapper.props('account')).toMatchObject({ proxy_id: 12 })
+      expect(startAstraProbe).not.toHaveBeenCalled()
+      expect(stopAstraProbe).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    })
+
+    it('reflects probe cancellation when changed affinity is saved, not while editing', async () => {
+      getAstraProbe.mockResolvedValue(healthy)
+      const wrapper = await openAccount([], 'oauth', [83], true)
+      await wrapper.get('[data-testid="affinity-proxies"] input[value="12"]').setValue(true)
+      expect(wrapper.get<HTMLButtonElement>(stop).element.matches(':disabled')).toBe(false)
+      expect(stopAstraProbe).not.toHaveBeenCalled()
+      write.mockImplementationOnce(async (_url: string, body: object) => {
+        getAstraProbe.mockResolvedValue(idleProbe)
+        return { data: { ...body, active_bindings: 0 } }
+      })
+      await wrapper.get('[data-testid="affinity-save"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [83, 12] })
+      expect(wrapper.get<HTMLButtonElement>(start).element.matches(':disabled')).toBe(false)
+      expect(wrapper.find(match).exists()).toBe(false)
+      const reads = getAstraProbe.mock.calls.length
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(getAstraProbe).toHaveBeenCalledTimes(reads)
+      expect(startAstraProbe).not.toHaveBeenCalled()
+    })
+
+    it.each(['close', 'switch'])('cleans up probe polling on %s without stopping the account job', async action => {
+      getAstraProbe.mockResolvedValue(healthy)
+      const wrapper = await openAccount([], 'oauth', [83], true)
+      expect(getAstraProbe).toHaveBeenCalledWith(account.id)
+      getAstraProbe.mockClear()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getAstraProbe).toHaveBeenCalledWith(account.id)
+      getAstraProbe.mockClear()
+      if (action === 'close') {
+        await wrapper.setProps({ show: false })
+        expect(getAstraProbe).not.toHaveBeenCalled()
+      } else {
+        const other = { ...account, id: 142, name: 'Other account' }
+        get.mockImplementation(async (url: string) => {
+          if (url === endpoint) return { data: { capacity: 256, items: [] } }
+          if (url === `/admin/accounts/${other.id}/astra-affinity`) {
+            return { data: { enabled: true, proxy_ids: [12], active_bindings: 0 } }
+          }
+          throw new Error(`Unexpected GET ${url}`)
+        })
+        getAstraProbe.mockResolvedValue(idleProbe)
+        await wrapper.setProps({ account: other })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(getAstraProbe.mock.calls).toEqual([[other.id]])
+        expect(wrapper.find(match).exists()).toBe(false)
+        expect(wrapper.get<HTMLButtonElement>(start).element.matches(':disabled')).toBe(false)
+      }
+      getAstraProbe.mockClear()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(getAstraProbe).not.toHaveBeenCalled()
+      expect(stopAstraProbe).not.toHaveBeenCalled()
+      expect(startAstraProbe).not.toHaveBeenCalled()
+      expect(write).not.toHaveBeenCalled()
+    })
   })
 })

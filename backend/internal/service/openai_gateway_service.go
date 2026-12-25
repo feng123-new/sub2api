@@ -490,6 +490,7 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 type OpenAIGatewayService struct {
 	codexRouteObservations codexRouteObservationRing
 	astraBindings          astraBindingCache
+	astraProbes            astraProbeRegistry
 	accountRepo            AccountRepository
 	usageLogRepo           UsageLogRepository
 	usageBillingRepo       UsageBillingRepository
@@ -815,6 +816,7 @@ func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
 	if s == nil {
 		return
 	}
+	s.closeAstraProbes()
 	s.openaiCompatSessionResponses.Close()
 	s.openaiCompatAnthropicDigestSessions.Close()
 	if s.openaiWSPool != nil {

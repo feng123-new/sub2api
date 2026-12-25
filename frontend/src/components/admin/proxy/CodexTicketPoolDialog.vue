@@ -6,62 +6,115 @@
     @close="emit('close')"
   >
     <div class="space-y-4 text-sm text-gray-700 dark:text-gray-200">
-      <section v-if="account && scopeId != null" class="space-y-3 rounded-xl border border-gray-200 p-3 dark:border-dark-600">
-        <h4 class="break-words font-semibold">{{ account.name }} · #{{ account.id }}</h4>
-        <p v-if="settingsFailed || proxyState === 'error'" role="alert" class="text-red-600 dark:text-red-400">
-          {{ settingsFailed ? t('admin.accounts.astraAffinity.loadError') : t('admin.accounts.astraAffinity.proxyError') }}
-          <button type="button" class="btn btn-secondary ml-2" @click="retrySettings">{{ t('common.refresh') }}</button>
-        </p>
-        <p v-else-if="!draft || proxyState === 'loading'" role="status">{{ t('common.loading') }}</p>
-        <fieldset v-else :disabled="saving" class="min-w-0 space-y-2" @change="saveResult = null">
-          <label class="flex items-center gap-2 font-medium">
-            <input v-model="draft.enabled" type="checkbox" data-testid="affinity-enabled" class="h-4 w-4 rounded" />
-            {{ t('admin.accounts.astraAffinity.enabled') }}
-          </label>
-          <p class="text-xs">{{ t('admin.accounts.astraAffinity.hint') }}</p>
-          <fieldset data-testid="affinity-proxies" class="min-w-0 space-y-1">
-            <legend class="font-medium">
-              {{ t('admin.accounts.astraAffinity.pool', { count: draft.proxy_ids.length, limit: maxProxies }) }}
-            </legend>
-            <p class="text-xs">{{ t('admin.accounts.astraAffinity.original') }}</p>
-            <div v-if="available.length" class="grid max-h-40 gap-x-3 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
-              <label v-for="proxy in available" :key="proxy.id" class="flex min-w-0 items-center gap-2 py-1.5">
-                <input
-                  v-model="draft.proxy_ids"
-                  type="checkbox"
-                  class="h-4 w-4 shrink-0 rounded"
-                  :value="proxy.id"
-                  :disabled="draft.proxy_ids.length >= maxProxies && !draft.proxy_ids.includes(proxy.id)"
-                />
-                <span class="truncate" :title="proxy.name">{{ proxy.name }}</span>
-                <span class="shrink-0 text-xs tabular-nums">#{{ proxy.id }}</span>
-              </label>
-            </div>
-            <p v-else class="text-xs">{{ t('admin.accounts.astraAffinity.none') }}</p>
-            <div v-if="unavailable.length" class="space-y-1 text-xs text-amber-800 dark:text-amber-300">
-              <p>{{ t('admin.accounts.astraAffinity.removeHint') }}</p>
-              <div v-for="id in unavailable" :key="id" class="flex flex-wrap items-center gap-2">
-                {{ t('admin.accounts.astraAffinity.unavailable', { id }) }}
-                <button type="button" class="btn btn-secondary" @click="removeProxy(id)">
-                  {{ t('common.remove') }} <span class="sr-only">#{{ id }}</span>
-                </button>
+      <div v-if="account && scopeId != null" class="grid min-w-0 gap-3 lg:grid-cols-2">
+        <section class="min-w-0 space-y-3 rounded-xl border border-gray-200 p-3 dark:border-dark-600">
+          <h4 class="break-words font-semibold">{{ account.name }} · #{{ account.id }}</h4>
+          <p v-if="settingsFailed || proxyState === 'error'" role="alert" class="text-red-600 dark:text-red-400">
+            {{ settingsFailed ? t('admin.accounts.astraAffinity.loadError') : t('admin.accounts.astraAffinity.proxyError') }}
+            <button type="button" class="btn btn-secondary ml-2" @click="retrySettings">{{ t('common.refresh') }}</button>
+          </p>
+          <p v-else-if="!draft || proxyState === 'loading'" role="status">{{ t('common.loading') }}</p>
+          <fieldset v-else :disabled="saving" class="min-w-0 space-y-2" @change="saveResult = null">
+            <label class="flex items-center gap-2 font-medium">
+              <input v-model="draft.enabled" type="checkbox" data-testid="affinity-enabled" class="h-4 w-4 rounded" />
+              {{ t('admin.accounts.astraAffinity.enabled') }}
+            </label>
+            <p class="text-xs">{{ t('admin.accounts.astraAffinity.hint') }}</p>
+            <fieldset data-testid="affinity-proxies" class="min-w-0 space-y-1">
+              <legend class="font-medium">
+                {{ t('admin.accounts.astraAffinity.pool', { count: draft.proxy_ids.length, limit: maxProxies }) }}
+              </legend>
+              <p class="text-xs">{{ t('admin.accounts.astraAffinity.original') }}</p>
+              <div v-if="available.length" class="grid max-h-40 gap-x-3 overflow-y-auto sm:grid-cols-2">
+                <label v-for="proxy in available" :key="proxy.id" class="flex min-w-0 items-center gap-2 py-1.5">
+                  <input
+                    v-model="draft.proxy_ids"
+                    type="checkbox"
+                    class="h-4 w-4 shrink-0 rounded"
+                    :value="proxy.id"
+                    :disabled="draft.proxy_ids.length >= maxProxies && !draft.proxy_ids.includes(proxy.id)"
+                  />
+                  <span class="truncate" :title="proxy.name">{{ proxy.name }}</span>
+                  <span class="shrink-0 text-xs tabular-nums">#{{ proxy.id }}</span>
+                </label>
               </div>
+              <p v-else class="text-xs">{{ t('admin.accounts.astraAffinity.none') }}</p>
+              <div v-if="unavailable.length" class="space-y-1 text-xs text-amber-800 dark:text-amber-300">
+                <p>{{ t('admin.accounts.astraAffinity.removeHint') }}</p>
+                <div v-for="id in unavailable" :key="id" class="flex flex-wrap items-center gap-2">
+                  {{ t('admin.accounts.astraAffinity.unavailable', { id }) }}
+                  <button type="button" class="btn btn-secondary" @click="removeProxy(id)">
+                    {{ t('common.remove') }} <span class="sr-only">#{{ id }}</span>
+                  </button>
+                </div>
+              </div>
+              <p v-if="draft.proxy_ids.length > maxProxies" role="alert">
+                {{ t('admin.accounts.astraAffinity.limit', { limit: maxProxies }) }}
+              </p>
+            </fieldset>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" class="btn btn-primary" data-testid="affinity-save" :disabled="!canSave" @click="saveAffinity">
+                {{ saving ? t('common.saving') : t('common.save') }}
+              </button>
+              <span v-if="saveResult === 'error'" role="alert" class="text-red-600 dark:text-red-400">
+                {{ t('admin.accounts.astraAffinity.saveError') }}
+              </span>
+              <span v-else-if="saveResult === 'success'" role="status">{{ t('admin.accounts.astraAffinity.saveSuccess') }}</span>
             </div>
-            <p v-if="draft.proxy_ids.length > maxProxies" role="alert">
-              {{ t('admin.accounts.astraAffinity.limit', { limit: maxProxies }) }}
-            </p>
           </fieldset>
+        </section>
+
+        <section data-testid="astra-probe-status" class="min-w-0 space-y-2 rounded-xl border border-gray-200 p-3 text-xs leading-relaxed dark:border-dark-600">
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" class="btn btn-primary" data-testid="affinity-save" :disabled="!canSave" @click="saveAffinity">
-              {{ saving ? t('common.saving') : t('common.save') }}
-            </button>
-            <span v-if="saveResult === 'error'" role="alert" class="text-red-600 dark:text-red-400">
-              {{ t('admin.accounts.astraAffinity.saveError') }}
+            <h4 class="text-sm font-semibold">{{ t('admin.accounts.astraProbe.title') }}</h4>
+            <span aria-live="polite" class="font-medium" :class="{ 'text-emerald-700 dark:text-emerald-300': probe?.running && !probeError }">
+              {{ probeError ? t('admin.accounts.astraProbe.unknown') : !probe ? t('common.loading')
+                : probe.running ? t('admin.accounts.astraProbe.running') : t('admin.accounts.astraProbe.idle') }}
             </span>
-            <span v-else-if="saveResult === 'success'" role="status">{{ t('admin.accounts.astraAffinity.saveSuccess') }}</span>
+            <button
+              v-if="probe?.running" type="button" data-testid="astra-probe-stop" class="btn btn-secondary ml-auto"
+              :disabled="saving || probeBusy" @click="requestProbe('stop')"
+            >{{ t('admin.accounts.astraProbe.stop') }}</button>
+            <button
+              v-else type="button" data-testid="astra-probe-start" class="btn btn-primary ml-auto"
+              :disabled="!canStartProbe" @click="requestProbe('start')"
+            >{{ t('admin.accounts.astraProbe.start') }}</button>
           </div>
-        </fieldset>
-      </section>
+          <p class="font-medium">{{ t('admin.accounts.astraProbe.quota') }}</p>
+          <p v-if="probeError" role="alert" class="flex flex-wrap items-center gap-2 text-red-600 dark:text-red-400">
+            {{ t(`admin.accounts.astraProbe.${probeError}`) }}
+            <button type="button" class="btn btn-secondary" :disabled="probeBusy || saving" @click="requestProbe('read')">
+              {{ t('common.refresh') }}
+            </button>
+          </p>
+          <p v-if="probe?.running">{{ t('admin.accounts.astraProbe.cancel') }}</p>
+          <p v-else-if="!poolReady" class="text-amber-800 dark:text-amber-300">{{ t('admin.accounts.astraProbe.setup') }}</p>
+          <dl class="grid grid-cols-2 gap-2 rounded-lg bg-gray-50 p-2 dark:bg-dark-700">
+            <div class="min-w-0">
+              <dt>{{ t('admin.accounts.astraProbe.defaultProxy') }}</dt>
+              <dd class="break-words font-semibold">{{ account.proxy_id === null ? t('admin.accounts.astraProbe.direct') : proxyLabel(account.proxy_id) }}</dd>
+            </div>
+            <div class="min-w-0">
+              <dt>{{ t('admin.accounts.astraProbe.preferred') }}</dt>
+              <dd class="break-words font-semibold">{{ proxyLabel(probe?.preferred_proxy_id) }}</dd>
+            </div>
+          </dl>
+          <p>{{ t('admin.accounts.astraProbe.preference') }}</p>
+          <dl v-if="probe" class="grid grid-cols-2 gap-2 border-t border-gray-200 pt-2 tabular-nums dark:border-dark-600 sm:grid-cols-4">
+            <div v-for="field in probeFields" :key="field.label" class="min-w-0" :class="{ 'col-span-2': field.wide }">
+              <dt class="break-words text-gray-600 dark:text-gray-400">{{ field.label }}</dt>
+              <dd class="break-words font-medium">{{ field.value ?? '—' }}</dd>
+            </div>
+          </dl>
+          <div aria-live="polite" aria-atomic="true">
+            <p
+              v-if="!probeError && probe?.outcome === 'ok' && probe.top_p === 1 && probe.safety_buffering === false"
+              data-testid="astra-probe-match" class="rounded-lg bg-primary-50 px-2 py-1 font-medium text-primary-800 dark:bg-primary-900/40 dark:text-primary-200"
+            >{{ t('admin.accounts.astraProbe.match') }}</p>
+          </div>
+          <p class="text-gray-600 dark:text-gray-400">{{ t('admin.accounts.astraProbe.schedule') }}</p>
+        </section>
+      </div>
 
       <div class="space-y-1 text-gray-600 dark:text-gray-300">
         <p>{{ t('admin.accounts.codexRoute.window', { count: capacity }) }}</p>
@@ -85,7 +138,7 @@
             :placeholder="t('admin.accounts.codexRoute.all')"
           />
         </label>
-        <button type="button" class="btn btn-secondary" data-testid="route-refresh" :disabled="loading || saving" @click="refresh++">
+        <button type="button" class="btn btn-secondary" data-testid="route-refresh" :disabled="loading || saving || probeBusy" @click="refresh++">
           <Icon name="refresh" size="sm" class="mr-1.5" :class="{ 'animate-spin': loading }" />
           {{ t('common.refresh') }}
         </button>
@@ -163,8 +216,8 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  getAstraAffinity, getCodexRouteObservations, updateAstraAffinity,
-  type AstraAffinity, type CodexRouteObservation
+  getAstraAffinity, getAstraProbe, getCodexRouteObservations, startAstraProbe, stopAstraProbe, updateAstraAffinity,
+  type AstraAffinity, type AstraProbe, type CodexRouteObservation
 } from '@/api/admin/accounts'
 import type { Proxy as AccountProxy } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -173,7 +226,7 @@ import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{
   show: boolean
-  account?: { id: number; name: string; platform: string; type: string } | null
+  account?: { id: number; name: string; platform: string; type: string; proxy_id?: number | null } | null
   proxies?: Pick<AccountProxy, 'id' | 'name' | 'status' | 'expires_at'>[]
   proxyState?: 'loading' | 'ready' | 'error'
 }>()
@@ -213,7 +266,21 @@ const unavailable = computed(() => {
   const ids = new Set(available.value.map(proxy => proxy.id))
   return draft.value?.proxy_ids.filter(id => !ids.has(id)) ?? []
 })
-const canSave = computed(() => draft.value && !saving.value && !unavailable.value.length &&
+const saved = shallowRef<AstraAffinity | null>(null)
+const probe = shallowRef<AstraProbe | null>(null)
+const probeBusy = ref(false)
+const probeError = ref<'readError' | 'actionError' | null>(null)
+const poolReady = computed(() => {
+  const settings = saved.value
+  const current = draft.value
+  return settings?.enabled && current?.enabled && settings.proxy_ids.length > 0 &&
+    settings.proxy_ids.length === current.proxy_ids.length &&
+    settings.proxy_ids.every(id => current.proxy_ids.includes(id)) && !unavailable.value.length &&
+    props.proxyState !== 'loading' && props.proxyState !== 'error' && !settingsFailed.value
+})
+const canStartProbe = computed(() => poolReady.value && probe.value?.running === false &&
+  !probeError.value && !probeBusy.value && !saving.value)
+const canSave = computed(() => draft.value && !saving.value && !probeBusy.value && !unavailable.value.length &&
   draft.value.proxy_ids.length <= maxProxies)
 const stats = computed(() => {
   const snapshot = loading.value || failed.value ? undefined : rows.value
@@ -226,6 +293,77 @@ const stats = computed(() => {
   ]
 })
 
+function proxyLabel(id?: number) {
+  if (!id) return '—'
+  const name = props.proxies?.find(proxy => proxy.id === id)?.name
+  return name ? `#${id} · ${name}` : `#${id}`
+}
+
+const probeFields = computed(() => {
+  const result = probe.value
+  if (!result) return []
+  return [
+    { label: t('admin.accounts.astraProbe.attempts'), value: result.attempts },
+    { label: t('admin.accounts.astraProbe.successes'), value: result.successes },
+    { label: t('admin.accounts.astraProbe.matches'), value: result.matches },
+    { label: t('admin.accounts.astraProbe.duration'), value: result.attempts ? `${result.duration_ms} ms` : null },
+    { label: t('admin.accounts.astraProbe.result'), value: result.outcome ? t(`admin.accounts.astraProbe.outcome.${result.outcome}`) : null },
+    { label: t('admin.accounts.astraProbe.lastProxy'), value: result.proxy_id ? `#${result.proxy_id}` : null },
+    { label: 'top_p', value: result.top_p },
+    { label: 'safety_buffering', value: result.safety_buffering },
+    { label: t('admin.accounts.astraProbe.lastCheck'), value: result.last_checked_at && formatDateTime(result.last_checked_at), wide: true },
+    { label: t('admin.accounts.astraProbe.nextCheck'), value: result.next_check_at && formatDateTime(result.next_check_at), wide: true }
+  ]
+})
+
+// Only read status on a timer. The server owns model requests and their cadence.
+let probeVersion = 0
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+function invalidateProbe() {
+  probeVersion++
+  clearTimeout(pollTimer)
+}
+
+async function requestProbe(action: 'read' | 'start' | 'stop') {
+  const id = scopeId.value
+  if (id == null || saving.value || probeBusy.value) return
+  if (action === 'start' && !canStartProbe.value) return
+  if (action === 'stop' && !probe.value?.running) return
+  invalidateProbe()
+  const version = probeVersion
+  probeBusy.value = action !== 'read'
+  const request = { read: getAstraProbe, start: startAstraProbe, stop: stopAstraProbe }[action]
+  try {
+    const result = await request(id)
+    if (version !== probeVersion) return
+    probe.value = result
+    probeError.value = null
+  } catch {
+    if (version !== probeVersion) return
+    probeError.value = action === 'read' ? 'readError' : 'actionError'
+  } finally {
+    if (version === probeVersion) {
+      probeBusy.value = false
+      if (probe.value?.running) {
+        pollTimer = setTimeout(() => void requestProbe('read'), 5000)
+      }
+    }
+  }
+}
+
+watch(scopeId, (id, _, onCleanup) => {
+  onCleanup(invalidateProbe)
+  // Reset both operations before reading the next account, even if the old save is pending.
+  saving.value = false
+  saveResult.value = null
+  draft.value = null
+  probe.value = null
+  probeError.value = null
+  probeBusy.value = false
+  if (id != null) void requestProbe('read')
+}, { immediate: true })
+watch(refresh, () => void requestProbe('read'))
+
 function retrySettings() {
   if (props.proxyState === 'error') emit('reloadProxies')
   if (settingsFailed.value) settingsRetry.value++
@@ -236,13 +374,10 @@ function removeProxy(id: number) {
   saveResult.value = null
 }
 
-watch([scopeId, settingsRetry, refresh], async ([id], [previousId]) => {
+watch([scopeId, settingsRetry, refresh], async ([id], _, onCleanup) => {
+  onCleanup(() => { affinityVersion++ })
   const version = ++affinityVersion
-  if (id !== previousId) {
-    draft.value = null
-    saving.value = false
-    saveResult.value = null
-  }
+  saved.value = null
   activeBindings.value = undefined
   settingsFailed.value = false
   if (id == null) return
@@ -250,12 +385,12 @@ watch([scopeId, settingsRetry, refresh], async ([id], [previousId]) => {
     const settings = await getAstraAffinity(id)
     if (version !== affinityVersion) return
     activeBindings.value = settings.active_bindings
-    if (!draft.value) {
-      now.value = Date.now()
-      draft.value = settings
-    }
+    saved.value = settings
+    now.value = Date.now()
+    if (!draft.value) draft.value = { enabled: settings.enabled, proxy_ids: [...settings.proxy_ids] }
   } catch {
-    if (version === affinityVersion && !draft.value) settingsFailed.value = true
+    if (version !== affinityVersion) return
+    if (!draft.value) settingsFailed.value = true
   }
 }, { immediate: true })
 
@@ -265,20 +400,28 @@ async function saveAffinity() {
   now.value = Date.now()
   if (id == null || !current || !canSave.value) return
   // A pending refresh must not overwrite the count returned by this save.
-  affinityVersion++
+  const version = ++affinityVersion
+  invalidateProbe()
   saving.value = true
   saveResult.value = null
   try {
     const settings = await updateAstraAffinity(id, { enabled: current.enabled, proxy_ids: [...current.proxy_ids] })
-    if (draft.value !== current) return
-    draft.value = settings
+    if (version !== affinityVersion) return
+    saved.value = settings
+    draft.value = { enabled: settings.enabled, proxy_ids: [...settings.proxy_ids] }
     activeBindings.value = settings.active_bindings
     saveResult.value = 'success'
-    saving.value = false
+    // A changed pool cancels the job server-side. Discard the old route before re-reading it.
+    probe.value = null
+    probeError.value = null
   } catch {
-    if (draft.value !== current) return
+    if (version !== affinityVersion) return
     saveResult.value = 'error'
-    saving.value = false
+  } finally {
+    if (version === affinityVersion) {
+      saving.value = false
+      void requestProbe('read')
+    }
   }
 }
 

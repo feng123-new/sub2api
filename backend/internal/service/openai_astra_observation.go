@@ -39,6 +39,10 @@ func cloneAstraScalar[T float64 | bool | int64](p *T) *T {
 	return new(*p)
 }
 
+func astraMetadataMatched(topP *float64, safetyBuffering *bool) bool {
+	return topP != nil && *topP == 1 && safetyBuffering != nil && !*safetyBuffering
+}
+
 func hasCodexTurnStateHeader(headers http.Header) bool {
 	for key := range headers {
 		if strings.EqualFold(key, openAICodexTurnStateHeader) {
@@ -80,7 +84,7 @@ func (s *OpenAIGatewayService) recordCodexRouteObservation(accountID int64, sent
 		SafetyBuffering:  cloneAstraScalar(a.SafetyBuffering),
 		ReasoningTokens:  cloneAstraScalar(a.ReasoningTokens),
 		TurnStatePresent: hasCodexTurnStateHeader(result.UpstreamHeaders) || hasCodexTurnStateHeader(result.ResponseHeaders),
-		Matched:          a.TopP != nil && *a.TopP == 1 && a.SafetyBuffering != nil && !*a.SafetyBuffering,
+		Matched:          astraMetadataMatched(a.TopP, a.SafetyBuffering),
 	}
 	if result.OpenAIWSMode {
 		row.Transport = "ws"

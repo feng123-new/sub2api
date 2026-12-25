@@ -655,7 +655,8 @@ const showEdit = ref(false)
 const ticketAccount = ref<AccountListItem | null>(null)
 const ticketModel = ref('')
 const showRouteObservations = ref(false)
-type RouteAccount = Pick<AccountListItem, 'id' | 'name' | 'platform' | 'type' | 'parent_account_id'>
+type RouteAccount = Pick<AccountListItem, 'id' | 'name' | 'platform' | 'type' | 'parent_account_id'> &
+  Partial<Pick<AccountListItem, 'proxy_id'>>
 const routeAccount = ref<RouteAccount | null>(null)
 const proxyState = ref<'loading' | 'ready' | 'error'>('ready')
 
@@ -667,8 +668,8 @@ function canEditAstraAffinity(row: RouteAccount) {
 function openRouteObservations(account?: RouteAccount) {
   if (account) {
     if (!canEditAstraAffinity(account)) return
-    const { id, name, platform, type } = account
-    routeAccount.value = { id, name, platform, type }
+    const { id, name, platform, type, proxy_id } = account
+    routeAccount.value = { id, name, platform, type, proxy_id }
     void loadProxies()
   } else {
     routeAccount.value = null
