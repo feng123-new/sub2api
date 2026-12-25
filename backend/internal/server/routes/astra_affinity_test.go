@@ -50,6 +50,10 @@ func TestAstraAffinityAdminRoutes(t *testing.T) {
 		{http.MethodGet, "/probe"},
 		{http.MethodPost, "/probe"},
 		{http.MethodDelete, "/probe"},
+		{http.MethodGet, "/chats"},
+		{http.MethodGet, "/chats/:chat_id"},
+		{http.MethodPost, "/chats/:chat_id/turns"},
+		{http.MethodDelete, "/chats/:chat_id"},
 		{http.MethodGet, "/retention"},
 		{http.MethodPut, "/retention"},
 		{http.MethodDelete, "/retention/:binding_id"},
@@ -65,6 +69,7 @@ func TestAstraAffinityAdminRoutes(t *testing.T) {
 			}
 			for auth, want := range map[string]int{"": http.StatusUnauthorized, "Bearer user-token": http.StatusForbidden} {
 				suffix := strings.Replace(tc.suffix, ":binding_id", "0fa42b880bbecce351ed9a52c30da5a6", 1)
+				suffix = strings.Replace(suffix, ":chat_id", "f2c3a74828f14b72a58cec315c11e1bb", 1)
 				req := httptest.NewRequest(method, "/api/v1/admin/accounts/1/astra-affinity"+suffix, nil)
 				req.Header.Set("Authorization", auth)
 				rec := httptest.NewRecorder()

@@ -140,7 +140,8 @@ func TestAstraRetentionUnavailableBinding(t *testing.T) {
 	requireIdleAstraRetention(t, request(http.MethodGet, ""), 300)
 }
 
-func TestAstraRetentionSelectAndRelease(t *testing.T) {
+func newAstraRetainedBinding(t *testing.T) (*service.OpenAIGatewayService, func(string, string) *httptest.ResponseRecorder, int64, string) {
+	t.Helper()
 	account := &service.Account{
 		Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
 		Status: service.StatusActive, Schedulable: true, Concurrency: 1,
@@ -163,7 +164,11 @@ func TestAstraRetentionSelectAndRelease(t *testing.T) {
 	require.NoError(t, err)
 	gateway.RememberAstraAffinity(routed, result)
 	require.Equal(t, 1, gateway.AstraBindingCount(account.ID))
+	return gateway, request, account.ID, scope
+}
 
+func TestAstraRetentionSelectAndRelease(t *testing.T) {
+	gateway, request, accountID, scope := newAstraRetainedBinding(t)
 	check := func(w *httptest.ResponseRecorder, selected string) string {
 		t.Helper()
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -206,10 +211,67 @@ func TestAstraRetentionSelectAndRelease(t *testing.T) {
 	check(request(http.MethodPut, string(update)), id)
 	check(request(http.MethodGet, ""), id)
 	requireIdleAstraRetention(t, request(http.MethodDelete, id), 300)
-	require.Zero(t, gateway.AstraBindingCount(account.ID))
+	require.Zero(t, gateway.AstraBindingCount(accountID))
 	assert.Equal(t, http.StatusNotFound, request(http.MethodDelete, id).Code)
 	assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, string(update)).Code)
 	requireIdleAstraRetention(t, request(http.MethodGet, ""), 300)
+}
+
+func TestAstraRetentionNeedsExplicitRestore(t *testing.T) {
+	gateway, request, accountID, _ := newAstraRetainedBinding(t)
+	state := func(w *httptest.ResponseRecorder) service.AstraRetentionState {
+		t.Helper()
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var envelope struct {
+			Data service.AstraRetentionState `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+		return envelope.Data
+	}
+	initial := state(request(http.MethodGet, ""))
+	require.Len(t, initial.Items, 1)
+	binding := initial.Items[0]
+	require.NotEmpty(t, binding.ID)
+	selectBody := fmt.Sprintf(`{"selected_id":%q,"auto_switch_seconds":37}`, binding.ID)
+	saved := state(request(http.MethodPut, selectBody))
+	require.Equal(t, binding.ID, saved.SelectedID)
+	require.Equal(t, 37, saved.AutoSwitchSeconds)
+
+	for _, body := range []string{
+		fmt.Sprintf(`{"selected_id":%q,"auto_switch_seconds":60,"restore_inactive":null}`, saved.SelectedID),
+		fmt.Sprintf(`{"selected_id":%q,"auto_switch_seconds":60,"restore_inactive":"true"}`, saved.SelectedID),
+		fmt.Sprintf(`{"selected_id":%q,"auto_switch_seconds":60,"restore_inactive":false,"restore_inactive":false}`, saved.SelectedID),
+		`{"selected_id":"","auto_switch_seconds":60,"restore_inactive":true}`,
+		`{"auto_switch_seconds":60,"restore_inactive":true}`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, body).Code, body)
+	}
+	require.NoError(t, gateway.SetAstraAffinityPolicy(t.Context(), accountID, service.AstraAffinityPolicy{Enabled: true}))
+	require.NoError(t, gateway.SetAstraAffinityPolicy(t.Context(), accountID, service.AstraAffinityPolicy{
+		Enabled: true, ProxyIDs: []int64{binding.ProxyID},
+	}))
+	inactive := state(request(http.MethodGet, ""))
+	require.Empty(t, inactive.Items)
+	require.Len(t, inactive.Inactive, 1)
+	require.Equal(t, saved.SelectedID, inactive.Inactive[0].ID)
+	require.Empty(t, inactive.SelectedID)
+	require.Empty(t, inactive.CurrentID)
+	require.Equal(t, saved.AutoSwitchSeconds, inactive.AutoSwitchSeconds)
+
+	// A stale panel still sends its saved selection when only the interval changes.
+	stale := fmt.Sprintf(`{"selected_id":%q,"auto_switch_seconds":60}`, saved.SelectedID)
+	assert.Equal(t, http.StatusBadRequest, request(http.MethodPut, stale).Code)
+	assert.Equal(t, inactive, state(request(http.MethodGet, "")))
+
+	restore := fmt.Sprintf(`{"selected_id":%q,"auto_switch_seconds":60,"restore_inactive":true}`, saved.SelectedID)
+	restored := state(request(http.MethodPut, restore))
+	require.Empty(t, restored.Inactive)
+	require.Len(t, restored.Items, 1)
+	assert.Equal(t, saved.SelectedID, restored.Items[0].ID)
+	assert.Equal(t, saved.SelectedID, restored.SelectedID)
+	assert.Equal(t, saved.SelectedID, restored.CurrentID)
+	assert.Equal(t, 60, restored.AutoSwitchSeconds)
+	assert.Equal(t, restored, state(request(http.MethodGet, "")))
 }
 
 func TestAstraRetentionRejectsIneligibleAccounts(t *testing.T) {

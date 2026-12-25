@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -41,7 +42,23 @@ func (h *AccountHandler) StartAstraProbe(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "Astra probe service unavailable")
 		return
 	}
-	status, err := h.codexTicketGateway.StartAstraProbe(c.Request.Context(), id, h.accountTestService.ProbeAstra)
+	var status service.AstraProbeStatus
+	var err error
+	if c.GetString("auth_method") == service.AuditAuthMethodJWT {
+		subject, ok := middleware.GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			response.Unauthorized(c, "Authentication required")
+			return
+		}
+		if role, _ := middleware.GetUserRoleFromContext(c); role != service.RoleAdmin {
+			response.Forbidden(c, "Admin access required")
+			return
+		}
+		status, err = h.codexTicketGateway.StartAstraProbeForAdmin(c.Request.Context(), id, subject.UserID, h.accountTestService.ProbeAstraWithReply)
+	} else {
+		// Shared keys can inherit an admin ID. Only individual JWT sessions own replies.
+		status, err = h.codexTicketGateway.StartAstraProbe(c.Request.Context(), id, h.accountTestService.ProbeAstra)
+	}
 	if errors.Is(err, service.ErrAstraProbeUnavailable) {
 		response.Error(c, http.StatusConflict, "Astra probe unavailable for this account or saved proxy pool")
 		return

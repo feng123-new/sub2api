@@ -24,12 +24,12 @@ func (h *AccountHandler) UpdateAstraRetention(c *gin.Context) {
 	if !ok {
 		return
 	}
-	selectedID, seconds, ok := decodeAstraRetention(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	selectedID, seconds, restoreInactive, ok := decodeAstraRetention(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
 	if !ok || c.Request.URL.RawQuery != "" {
-		response.BadRequest(c, "Expected only selected_id (string) and auto_switch_seconds (0 or 15 to 86400)")
+		response.BadRequest(c, "Expected selected_id (string), auto_switch_seconds (0 or 15 to 86400) and optional restore_inactive (boolean)")
 		return
 	}
-	if err := h.codexTicketGateway.SetAstraRetention(c.Request.Context(), id, selectedID, seconds); err != nil {
+	if err := h.codexTicketGateway.UpdateAstraRetention(c.Request.Context(), id, selectedID, seconds, restoreInactive); err != nil {
 		if errors.Is(err, service.ErrInvalidAstraRetention) {
 			response.BadRequest(c, "Invalid Astra retention selection or interval")
 		} else {
@@ -41,38 +41,43 @@ func (h *AccountHandler) UpdateAstraRetention(c *gin.Context) {
 }
 
 // Decode exact keys once each, distinguishing null and missing values from auto and disabled.
-func decodeAstraRetention(body io.Reader) (string, int, bool) {
+func decodeAstraRetention(body io.Reader) (string, int, bool, bool) {
 	dec := json.NewDecoder(body)
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	var selectedID *string
 	var seconds *int
+	var restoreInactive *bool
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return "", 0, false
+			return "", 0, false, false
 		}
 		switch key {
 		case "selected_id":
 			if selectedID != nil || dec.Decode(&selectedID) != nil || selectedID == nil {
-				return "", 0, false
+				return "", 0, false, false
 			}
 		case "auto_switch_seconds":
 			if seconds != nil || dec.Decode(&seconds) != nil || seconds == nil {
-				return "", 0, false
+				return "", 0, false, false
+			}
+		case "restore_inactive":
+			if restoreInactive != nil || dec.Decode(&restoreInactive) != nil || restoreInactive == nil {
+				return "", 0, false, false
 			}
 		default:
-			return "", 0, false
+			return "", 0, false, false
 		}
 	}
 	if _, err := dec.Token(); err != nil || selectedID == nil || seconds == nil || dec.Decode(new(any)) != io.EOF {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	if *seconds != 0 && (*seconds < 15 || *seconds > 86400) {
-		return "", 0, false
+		return "", 0, false, false
 	}
-	return *selectedID, *seconds, true
+	return *selectedID, *seconds, restoreInactive != nil && *restoreInactive, true
 }
 
 func (h *AccountHandler) ReleaseAstraBinding(c *gin.Context) {

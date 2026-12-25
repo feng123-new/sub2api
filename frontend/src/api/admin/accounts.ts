@@ -82,6 +82,7 @@ export interface AstraBinding {
 
 export interface AstraRetention {
   items: AstraBinding[]
+  inactive?: AstraBinding[]
   selected_id: string
   current_id: string
   auto_switch_seconds: number
@@ -95,10 +96,13 @@ export async function getAstraRetention(accountId: number): Promise<AstraRetenti
 
 export async function updateAstraRetention(
   accountId: number,
-  { selected_id, auto_switch_seconds }: Pick<AstraRetention, 'selected_id' | 'auto_switch_seconds'>
+  { selected_id, auto_switch_seconds, restore_inactive }: Pick<AstraRetention, 'selected_id' | 'auto_switch_seconds'> & {
+    restore_inactive?: true
+  }
 ): Promise<AstraRetention> {
   const { data } = await apiClient.put<AstraRetention>(`/admin/accounts/${accountId}/astra-affinity/retention`, {
-    selected_id, auto_switch_seconds
+    selected_id, auto_switch_seconds,
+    ...(restore_inactive === true ? { restore_inactive: true } : {})
   })
   return data
 }
@@ -107,6 +111,56 @@ export async function releaseAstraBinding(accountId: number, bindingId: string):
   const { data } = await apiClient.delete<AstraRetention>(
     `/admin/accounts/${accountId}/astra-affinity/retention/${encodeURIComponent(bindingId)}`
   )
+  return data
+}
+
+export interface AstraChatSummary {
+  id: string
+  proxy_id: number
+  created_at: string
+  updated_at: string
+  expires_at: string
+  turn_count: number
+}
+
+export interface AstraChat extends AstraChatSummary {
+  turns: {
+    message: string
+    reply: string
+    proxy_id: number
+    at: string
+    top_p: number | null
+    safety_buffering: boolean | null
+  }[]
+}
+
+type AstraChatList = { items: AstraChatSummary[] }
+
+function astraChatsPath(accountId: number) {
+  return `/admin/accounts/${accountId}/astra-affinity/chats`
+}
+
+export async function listAstraChats(accountId: number): Promise<AstraChatList> {
+  const { data } = await apiClient.get<AstraChatList>(astraChatsPath(accountId))
+  return data
+}
+
+export async function getAstraChat(accountId: number, chatId: string): Promise<AstraChat> {
+  const { data } = await apiClient.get<AstraChat>(`${astraChatsPath(accountId)}/${encodeURIComponent(chatId)}`)
+  return data
+}
+
+export async function continueAstraChat(
+  accountId: number, chatId: string, { proxy_id, message }: { proxy_id: number; message: string }
+): Promise<AstraChat> {
+  const { data } = await apiClient.post<AstraChat>(
+    `${astraChatsPath(accountId)}/${encodeURIComponent(chatId)}/turns`, { proxy_id, message }, { timeout: 120_000 }
+  )
+  return data
+}
+
+export async function releaseAstraChat(accountId: number, chatId: string): Promise<AstraChatList> {
+  const { data } = await apiClient.delete<AstraChatList>(`${astraChatsPath(accountId)}/${encodeURIComponent(chatId)}`)
   return data
 }
 
@@ -1317,6 +1371,10 @@ export const accountsAPI = {
   getAstraRetention,
   updateAstraRetention,
   releaseAstraBinding,
+  listAstraChats,
+  getAstraChat,
+  continueAstraChat,
+  releaseAstraChat,
   getAstraProbe,
   startAstraProbe,
   stopAstraProbe,

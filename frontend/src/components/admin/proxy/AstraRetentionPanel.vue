@@ -6,7 +6,7 @@
     <div class="flex flex-wrap items-center gap-2">
       <h4 class="text-sm font-semibold">{{ t('admin.accounts.astraRetention.title') }}</h4>
       <span v-if="pool" class="rounded-md bg-primary-50 px-2 py-0.5 font-medium text-primary-800 dark:bg-primary-900/40 dark:text-primary-200">
-        {{ t('admin.accounts.astraRetention.count', { count: entries.length }) }}
+        {{ t('admin.accounts.astraRetention.count', { count: entries.length + inactive.length }) }}
       </span>
       <button
         type="button" data-testid="retention-refresh" class="btn btn-secondary btn-sm ml-auto min-h-9"
@@ -51,46 +51,55 @@
         {{ t('admin.accounts.astraRetention.range') }}
       </p>
       <p v-if="!canRotate" class="font-medium text-amber-800 dark:text-amber-300">{{ t('admin.accounts.astraRetention.waiting') }}</p>
-      <p v-if="!entries.length" class="py-2">{{ t('admin.accounts.astraRetention.empty') }}</p>
-      <ul v-else class="grid min-w-0 gap-2 lg:grid-cols-2">
-        <li
-          v-for="item in entries" :key="item.id" data-testid="retention-entry"
-          class="min-w-0 space-y-1.5 rounded-lg border p-2"
-          :class="current === item ? 'border-primary-400 bg-primary-50/50 dark:bg-primary-900/20' : 'border-gray-200 dark:border-dark-600'"
-        >
-          <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <strong class="min-w-0 break-words">{{ proxyLabel(item.proxy_id) }}</strong>
-            <span class="font-mono text-gray-600 dark:text-gray-400">{{ mask(item.id) }}</span>
-            <span v-if="current === item" class="font-semibold text-primary-700 dark:text-primary-300">{{ t('admin.accounts.astraRetention.current') }}</span>
-            <span v-if="!eligible(item, now)" class="text-amber-800 dark:text-amber-300">{{ t('admin.accounts.astraRetention.unavailable') }}</span>
-          </div>
-          <dl class="grid min-w-0 grid-cols-2 gap-x-2 tabular-nums">
-            <div class="min-w-0">
-              <dt class="text-gray-600 dark:text-gray-400">{{ t('admin.accounts.astraRetention.saved') }}</dt>
-              <dd class="break-words">{{ formatDateTime(item.saved_at) }}</dd>
+      <p v-if="!entries.length && !inactive.length" class="py-2">{{ t('admin.accounts.astraRetention.empty') }}</p>
+      <div
+        v-for="group in groups" :key="group.kind" :data-testid="group.kind === 'inactive' ? 'retention-inactive' : undefined"
+        class="min-w-0 space-y-2"
+      >
+        <div v-if="group.kind === 'inactive'" class="space-y-1 text-amber-800 dark:text-amber-300">
+          <h5 class="font-semibold">{{ t('admin.accounts.astraRetention.inactive') }} ({{ group.items.length }})</h5>
+          <p>{{ t('admin.accounts.astraRetention.inactiveHint') }}</p>
+        </div>
+        <ul class="grid min-w-0 gap-2 lg:grid-cols-2">
+          <li
+            v-for="item in group.items" :key="item.id" data-testid="retention-entry"
+            class="min-w-0 space-y-1.5 rounded-lg border p-2"
+            :class="current === item ? 'border-primary-400 bg-primary-50/50 dark:bg-primary-900/20' : 'border-gray-200 dark:border-dark-600'"
+          >
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <strong class="min-w-0 break-words">{{ proxyLabel(item.proxy_id) }}</strong>
+              <span class="font-mono text-gray-600 dark:text-gray-400">{{ mask(item.id) }}</span>
+              <span v-if="current === item" class="font-semibold text-primary-700 dark:text-primary-300">{{ t('admin.accounts.astraRetention.current') }}</span>
+              <span v-if="!eligible(item, now)" class="text-amber-800 dark:text-amber-300">{{ t('admin.accounts.astraRetention.unavailable') }}</span>
             </div>
-            <div class="min-w-0">
-              <dt class="text-gray-600 dark:text-gray-400">{{ t('admin.accounts.astraRetention.used') }}</dt>
-              <dd class="break-words">{{ formatDateTime(item.last_used_at) }}</dd>
+            <dl class="grid min-w-0 grid-cols-2 gap-x-2 tabular-nums">
+              <div class="min-w-0">
+                <dt class="text-gray-600 dark:text-gray-400">{{ t('admin.accounts.astraRetention.saved') }}</dt>
+                <dd class="break-words">{{ formatDateTime(item.saved_at) }}</dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="text-gray-600 dark:text-gray-400">{{ t('admin.accounts.astraRetention.used') }}</dt>
+                <dd class="break-words">{{ formatDateTime(item.last_used_at) }}</dd>
+              </div>
+            </dl>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+              <span>{{ t('admin.accounts.astraRetention.reuse', { count: item.reuse_count }) }}</span>
+              <span>{{ t('admin.accounts.astraRetention.ttl', { time: remaining(item.expires_at) }) }}</span>
+              <div class="ml-auto flex gap-2">
+                <button
+                  type="button" data-testid="retention-select" class="btn btn-secondary btn-sm min-h-9"
+                  :aria-pressed="pool.selected_id === item.id" :disabled="locked || !eligible(item, now) || pool.selected_id === item.id"
+                  @click="change('select', item)"
+                >{{ t('admin.accounts.astraRetention.select') }}<span class="sr-only"> {{ mask(item.id) }}</span></button>
+                <button
+                  type="button" data-testid="retention-release" class="btn btn-secondary btn-sm min-h-9 text-red-600 dark:text-red-400"
+                  :disabled="releaseLocked" @click="change('release', item)"
+                >{{ t('admin.accounts.astraRetention.release') }}<span class="sr-only"> {{ mask(item.id) }}</span></button>
+              </div>
             </div>
-          </dl>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
-            <span>{{ t('admin.accounts.astraRetention.reuse', { count: item.reuse_count }) }}</span>
-            <span>{{ t('admin.accounts.astraRetention.ttl', { time: remaining(item.expires_at) }) }}</span>
-            <div class="ml-auto flex gap-2">
-              <button
-                type="button" data-testid="retention-select" class="btn btn-secondary btn-sm min-h-9"
-                :aria-pressed="pool.selected_id === item.id" :disabled="locked || !eligible(item, now) || pool.selected_id === item.id"
-                @click="change('select', item)"
-              >{{ t('admin.accounts.astraRetention.select') }}<span class="sr-only"> {{ mask(item.id) }}</span></button>
-              <button
-                type="button" data-testid="retention-release" class="btn btn-secondary btn-sm min-h-9 text-red-600 dark:text-red-400"
-                :disabled="locked" @click="change('release', item)"
-              >{{ t('admin.accounts.astraRetention.release') }}<span class="sr-only"> {{ mask(item.id) }}</span></button>
-            </div>
-          </div>
-        </li>
-      </ul>
+          </li>
+        </ul>
+      </div>
     </template>
     <p class="text-gray-600 dark:text-gray-400">{{ t('admin.accounts.astraRetention.lifetime') }}</p>
   </section>
@@ -123,19 +132,25 @@ const reading = ref(false)
 const writing = ref(false)
 const applied = ref(false)
 const error = ref<'readError' | 'actionError'>()
-const locked = computed(() => writing.value || props.saving || !props.affinity?.enabled || !!error.value)
+const releaseLocked = computed(() => writing.value || props.saving || !props.affinity || !!error.value)
+const locked = computed(() => releaseLocked.value || !props.affinity?.enabled)
 const seconds = computed(() => Number(draft.value ?? pool.value?.auto_switch_seconds))
 const validInterval = computed(() => draft.value !== '' && Number.isInteger(seconds.value) &&
   (seconds.value === 0 || (seconds.value >= 15 && seconds.value <= 86400)))
 const now = ref(Date.now())
 const entries = computed(() => pool.value?.items.filter(item => Date.parse(item.expires_at) > now.value) ?? [])
+const inactive = computed(() => pool.value?.inactive?.filter(item => Date.parse(item.expires_at) > now.value) ?? [])
+const groups = computed(() => [
+  { kind: 'active', items: entries.value },
+  { kind: 'inactive', items: inactive.value }
+].filter(group => group.items.length))
 const routes = computed(() => entries.value.filter(item => eligible(item, now.value)))
 const current = computed(() => routes.value.find(item => item.id === pool.value?.current_id))
 const selectionValid = computed(() => !pool.value?.selected_id || routes.value.some(item => item.id === pool.value?.selected_id))
 const canRotate = computed(() => new Set(routes.value.map(item => item.proxy_id)).size >= 2)
 
 function eligible(item: AstraBinding, at: number) {
-  return props.affinity?.enabled && props.affinity.proxy_ids.includes(item.proxy_id) &&
+  return props.affinity?.enabled && item.proxy_id > 0 && props.affinity.proxy_ids.includes(item.proxy_id) &&
     Date.parse(item.expires_at) > at && props.available.some(proxy => proxy.id === item.proxy_id &&
       (proxy.expires_at == null || Date.parse(proxy.expires_at) > at))
 }
@@ -187,7 +202,7 @@ async function readPool() {
 
 async function change(action: 'apply' | 'auto' | 'select' | 'release', item?: AstraBinding) {
   const snapshot = pool.value
-  if (!snapshot || locked.value) return
+  if (!snapshot || (action === 'release' ? releaseLocked.value || !item : locked.value)) return
   now.value = Date.now()
   if (action === 'apply' && (!validInterval.value || !selectionValid.value)) return
   if (action === 'select' && (!item || !eligible(item, now.value))) return
@@ -202,7 +217,8 @@ async function change(action: 'apply' | 'auto' | 'select' | 'release', item?: As
       ? await releaseAstraBinding(props.accountId, item.id)
       : await updateAstraRetention(props.accountId, {
           selected_id: action === 'apply' ? snapshot.selected_id : item?.id ?? '',
-          auto_switch_seconds: action === 'apply' ? seconds.value : snapshot.auto_switch_seconds
+          auto_switch_seconds: action === 'apply' ? seconds.value : snapshot.auto_switch_seconds,
+          ...(action === 'select' && item && snapshot.inactive?.includes(item) ? { restore_inactive: true as const } : {})
         })
     if (request !== version) return
     pool.value = result
@@ -210,7 +226,7 @@ async function change(action: 'apply' | 'auto' | 'select' | 'release', item?: As
       draft.value = undefined
       applied.value = true
     }
-    if (action === 'release') emit('released', result.items.length)
+    if (action === 'release' || action === 'select') emit('released', result.items.length)
   } catch {
     if (request === version) error.value = 'actionError'
   } finally {

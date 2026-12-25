@@ -224,3 +224,57 @@ func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	require.Equal(t, "grant-1", logs[0].Extra["mcp_grant_id"])
 	require.Equal(t, "admin_list_users", logs[0].Extra["mcp_tool"])
 }
+
+func TestAstraChatAuditOmitsBodiesButKeepsEvents(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const route = "/api/v1/admin/accounts/:id/astra-affinity/chats/:chat_id"
+	const target = "/api/v1/admin/accounts/42/astra-affinity/chats/f2c3a74828f14b72a58cec315c11e1bb"
+	for _, tc := range []struct {
+		method, suffix string
+		status         int
+	}{
+		{http.MethodPost, "/turns", http.StatusOK},
+		{http.MethodPost, "/turns", http.StatusBadGateway},
+		{http.MethodDelete, "", http.StatusBadRequest},
+	} {
+		t.Run(tc.method+"/"+http.StatusText(tc.status), func(t *testing.T) {
+			repository := &auditCaptureRepository{}
+			audit := service.NewAuditLogService(repository, nil)
+			audit.Start()
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Set(string(ContextKeyUser), AuthSubject{UserID: 77})
+				c.Set(string(ContextKeyUserRole), service.RoleAdmin)
+				c.Next()
+			})
+			router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+			router.Handle(tc.method, route+tc.suffix, func(c *gin.Context) {
+				var body struct{ Message string }
+				if c.ShouldBindJSON(&body) != nil || body.Message != "audit-chat-canary" {
+					t.Error("audit middleware consumed the handler's request body")
+				}
+				c.Status(tc.status)
+			})
+			// Even an unexpected body on a rejected DELETE must stay out of the log.
+			req := httptest.NewRequest(tc.method, target+tc.suffix, bytes.NewBufferString(`{"proxy_id":0,"message":"audit-chat-canary"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			audit.Stop()
+
+			require.Equal(t, tc.status, w.Code)
+			repository.mu.Lock()
+			defer repository.mu.Unlock()
+			require.Len(t, repository.logs, 1)
+			entry := repository.logs[0]
+			require.Equal(t, tc.method, entry.Method)
+			require.Equal(t, route+tc.suffix, entry.Path)
+			require.NotEmpty(t, entry.Action)
+			require.Equal(t, tc.status, entry.StatusCode)
+			require.Equal(t, new(int64(77)), entry.ActorUserID)
+			require.Contains(t, auditBodyOmittedRoutes, tc.method+" "+route+tc.suffix)
+			require.True(t, entry.RequestBody == "<credential-bearing body omitted>", "chat body must not be captured")
+			require.NotContains(t, entry.Extra, "message")
+		})
+	}
+}

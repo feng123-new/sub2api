@@ -390,6 +390,10 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/astra-affinity/probe", h.Admin.Account.GetAstraProbe)
 		accounts.POST("/:id/astra-affinity/probe", h.Admin.Account.StartAstraProbe)
 		accounts.DELETE("/:id/astra-affinity/probe", h.Admin.Account.StopAstraProbe)
+		accounts.GET("/:id/astra-affinity/chats", h.Admin.Account.ListAstraChats)
+		accounts.GET("/:id/astra-affinity/chats/:chat_id", h.Admin.Account.GetAstraChat)
+		accounts.POST("/:id/astra-affinity/chats/:chat_id/turns", h.Admin.Account.ContinueAstraChat)
+		accounts.DELETE("/:id/astra-affinity/chats/:chat_id", h.Admin.Account.ReleaseAstraChat)
 		accounts.GET("/:id/claude/reset-credits", h.Admin.Account.ClaudeResetCredits)
 		// Same protection as the Codex reset-quota route (admin auth, audit, compliance guard).
 		accounts.POST("/:id/claude/reset-credits/redeem", h.Admin.Account.RedeemClaudeResetCredit)

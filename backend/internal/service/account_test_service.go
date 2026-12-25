@@ -965,12 +965,15 @@ func (s *AccountTestService) resolveOpenAIAccountTestTarget(account, credentialA
 	return target, nil
 }
 
-func (s *AccountTestService) buildOpenAIAccountTestRequest(ctx context.Context, credentialAccount *Account, target openAIAccountTestTarget) (*http.Request, error) {
+func (s *AccountTestService) buildOpenAIAccountTestRequest(ctx context.Context, credentialAccount *Account, target openAIAccountTestTarget, input []map[string]any) (*http.Request, error) {
 	isOAuth := credentialAccount.IsOAuth()
 	// A standard Platform API connectivity test must not identify as Codex:
 	// an organization can have Responses access without Codex API-key access.
 	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(target.apiURL)
 	payload := createOpenAITestPayload(target.model, isOAuth)
+	if input != nil {
+		payload["input"] = input
+	}
 	if officialAPIKey {
 		delete(payload, "instructions")
 	}
@@ -1086,7 +1089,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
 	}
 
-	req, err := s.buildOpenAIAccountTestRequest(ctx, credentialAccount, target)
+	req, err := s.buildOpenAIAccountTestRequest(ctx, credentialAccount, target, nil)
 	if err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}

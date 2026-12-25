@@ -24,6 +24,8 @@ export default {
         proxyId: '代理 ID'
       },
       astraRetention: {
+        inactive: '未生效的绑定',
+        inactiveHint: '这些绑定保留至过期。启用会话亲和，将对应的有效代理重新加入代理池并保存后，即可再次选择。也可直接释放。',
         title: '粘性对话保留池',
         count: '{count} 条绑定',
         scope: '仅为本账号显式提供会话 ID 的新对话指定代理偏好。已有对话保持粘性，不复制会话或令牌。',
@@ -51,6 +53,30 @@ export default {
         readError: '无法读取保留池，显示的记录可能已过期。请刷新。',
         actionError: '无法确认操作结果，请刷新后再试。',
         applied: '切换间隔已保存。'
+      },
+      astraChats: {
+        lifetime: '每个会话最多 {maxTurns} 轮，含首次的“hi”。会话仅保存在内存中，闲置 1 小时或服务重启后失效。',
+        full: '此会话已达到 {maxTurns} 轮上限，请选择其他会话。',
+        disabled: '请先启用会话亲和并保存设置，直连也需要启用。',
+        expired: '此会话已过期，请选择其他会话。',
+        title: '探针测试会话',
+        hint: '这里只显示成功的探针会话。每次发送都会消耗额度，并通过所选出口重放本测试会话中有限的上下文。响应元数据不参与路由。',
+        empty: '本账号暂无保存的探针测试会话。',
+        choose: '选择会话查看消息。',
+        turns: '{count} 轮',
+        expires: '过期时间：{time}',
+        message: '消息',
+        reply: '助手',
+        route: '下一条消息的出口',
+        chooseRoute: '请选择出口',
+        bytes: '{count} / 2048 字节',
+        send: '发送',
+        sending: '发送中…',
+        release: '释放会话',
+        listError: '无法加载测试会话列表，请刷新重试。',
+        openError: '无法打开测试会话，请刷新列表后重新选择。',
+        sendError: '无法确认发送结果，请重新打开会话，核对记录后再发送。',
+        releaseError: '无法确认释放结果，请刷新列表后再试。'
       },
       astraProbe: {
         title: 'Astra 健康监测',

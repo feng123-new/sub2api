@@ -16,8 +16,12 @@ const { getAstraProbe, startAstraProbe, stopAstraProbe } = vi.hoisted(() => ({
 const { getAstraRetention, updateAstraRetention, releaseAstraBinding } = vi.hoisted(() => ({
   getAstraRetention: vi.fn(), updateAstraRetention: vi.fn(), releaseAstraBinding: vi.fn()
 }))
+const { listAstraChats, getAstraChat, continueAstraChat, releaseAstraChat } = vi.hoisted(() => ({
+  listAstraChats: vi.fn(), getAstraChat: vi.fn(), continueAstraChat: vi.fn(), releaseAstraChat: vi.fn()
+}))
 vi.mock('@/api/admin/accounts', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/admin/accounts')>(),
+  listAstraChats, getAstraChat, continueAstraChat, releaseAstraChat,
   getAstraProbe, startAstraProbe, stopAstraProbe,
   getAstraRetention, updateAstraRetention, releaseAstraBinding
 }))
@@ -44,6 +48,10 @@ const observations = [
 
 beforeEach(() => {
   vi.clearAllMocks()
+  listAstraChats.mockReset().mockResolvedValue({ items: [] })
+  getAstraChat.mockReset()
+  continueAstraChat.mockReset()
+  releaseAstraChat.mockReset().mockResolvedValue({ items: [] })
   getAstraRetention.mockReset().mockResolvedValue({
     items: [], selected_id: '', current_id: '', auto_switch_seconds: 300, next_switch_at: null
   })
@@ -258,6 +266,272 @@ describe('Astra affinity', () => {
     expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [] })
   })
 
+  describe('Astra probe conversations', () => {
+    const panel = '[data-testid="astra-test-chats"]'
+    const open = '[data-testid="chat-open"]'
+    const egress = 'select[data-testid="chat-egress"]'
+    const message = '[data-testid="chat-message"]'
+    const send = '[data-testid="chat-send"]'
+    const release = '[data-testid="chat-release"]'
+    const history = '[data-testid="chat-history"]'
+    const saved = {
+      id: '9e1949f518244881a81190d65ed2c823', proxy_id: 83, turn_count: 1,
+      created_at: matched.observed_at, updated_at: matched.observed_at, expires_at: '2026-12-24T21:38:51Z'
+    }
+    const probe = {
+      message: 'hi', reply: 'Hello from Tokyo', proxy_id: 83, at: saved.created_at,
+      top_p: 0.98, safety_buffering: true
+    }
+    const detail = { ...saved, turns: [probe] }
+    const direct = {
+      message: 'Try direct', reply: 'Direct reply', proxy_id: 0, at: '2026-12-24T20:39:01Z',
+      top_p: 1, safety_buffering: false
+    }
+    const continued = { ...saved, proxy_id: 0, turn_count: 2, updated_at: direct.at, turns: [probe, direct] }
+    type Dialog = Awaited<ReturnType<typeof openAccount>>
+    const route = (wrapper: Dialog) => wrapper.get<HTMLSelectElement>(egress)
+    const choices = (wrapper: Dialog) => Array.from(route(wrapper).element.options)
+      .filter(option => option.value !== '' && !option.matches(':disabled')).map(option => option.value).sort()
+    const canSend = (wrapper: Dialog) => !wrapper.get<HTMLButtonElement>(send).element.matches(':disabled')
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date(matched.observed_at) })
+      listAstraChats.mockResolvedValue({ items: [saved] })
+      getAstraChat.mockResolvedValue(detail)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    async function openSaved(ids = [83], locale = 'en') {
+      const wrapper = await openAccount([], 'oauth', ids, true, locale)
+      await wrapper.get(panel).get(open).trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('test chat stays out of global observations even after filtering and refresh', async () => {
+      const wrapper = await openDialog()
+      expect(wrapper.find(panel).exists()).toBe(false)
+      await wrapper.get('[data-testid="route-account-filter"]').setValue('42')
+      await wrapper.get('[data-testid="route-refresh"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find(`${panel}, [data-testid^="chat-"]`).exists()).toBe(false)
+      expect(listAstraChats).not.toHaveBeenCalled()
+      expect(getAstraChat).not.toHaveBeenCalled()
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      expect(releaseAstraChat).not.toHaveBeenCalled()
+    })
+
+    it.each([['en', 'Probe test chats'], ['zh', '探针测试会话']])(
+      'test chat opens the saved probe and its original reply without exposing identifiers (%s)', async (locale, title) => {
+        const wrapper = await openAccount([], 'oauth', [83], true, locale)
+        const section = wrapper.get(panel)
+        expect(section.text()).toContain(title)
+        expect(listAstraChats.mock.calls).toEqual([[account.id]])
+        expect(getAstraChat).not.toHaveBeenCalled()
+        expect(section.text()).not.toContain(probe.reply)
+        await section.get(open).trigger('click')
+        await flushPromises()
+        expect(getAstraChat.mock.calls).toEqual([[account.id, saved.id]])
+        expect(section.get(history).text()).toMatch(/hi[\s\S]*Hello from Tokyo/)
+        expect(section.text()).not.toContain(saved.id)
+        for (const node of section.findAll('[title]')) expect(node.attributes('title')).not.toContain(saved.id)
+        expect(section.html()).not.toMatch(/private-user|private-password/)
+        expect(route(wrapper).element.value).toBe('83')
+        expect(continueAstraChat).not.toHaveBeenCalled()
+        expect(startAstraProbe).not.toHaveBeenCalled()
+      }
+    )
+
+    it('test chat sends only the chosen route and new message and keeps each turn’s route and metadata', async () => {
+      const wrapper = await openSaved([83, 12])
+      expect(choices(wrapper)).toEqual(['0', '12', '83'])
+      expect(route(wrapper).get('option[value="0"]').text()).toMatch(/direct/i)
+      expect(route(wrapper).get('option[value="12"]').text()).toContain('Osaka')
+      await route(wrapper).setValue('0')
+      await wrapper.get(message).setValue(direct.message)
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      continueAstraChat.mockResolvedValueOnce(continued)
+      await wrapper.get(send).trigger('click')
+      await flushPromises()
+      expect(continueAstraChat.mock.calls).toEqual([[account.id, saved.id, { proxy_id: 0, message: direct.message }]])
+      expect(wrapper.get<HTMLInputElement>(message).element.value).toBe('')
+      const text = wrapper.get(history).text()
+      const boundary = text.indexOf(direct.message)
+      expect(boundary).toBeGreaterThan(text.indexOf(probe.reply))
+      expect(text).toContain(direct.reply)
+      expect(text).toMatch(/Tokyo|\b83\b/)
+      expect(text).toMatch(/direct/i)
+      expect(text).toMatch(/top_p\s*[:=]?\s*0\.98[\s\S]*top_p\s*[:=]?\s*1/i)
+      expect(text).toMatch(/safety_buffering\s*[:=]?\s*true[\s\S]*safety_buffering\s*[:=]?\s*false/i)
+
+      const next = { ...direct, proxy_id: 12, message: 'Try Osaka', reply: 'Osaka reply', at: '2026-12-24T20:39:11Z',
+        top_p: null, safety_buffering: null }
+      continueAstraChat.mockResolvedValueOnce({
+        ...saved, proxy_id: 12, turn_count: 3, updated_at: next.at, turns: [probe, direct, next]
+      })
+      await route(wrapper).setValue('12')
+      await wrapper.get(message).setValue(next.message)
+      await wrapper.get(send).trigger('click')
+      await flushPromises()
+      expect(continueAstraChat).toHaveBeenCalledTimes(2)
+      expect(continueAstraChat).toHaveBeenLastCalledWith(account.id, saved.id, { proxy_id: 12, message: next.message })
+      expect(wrapper.get(history).text()).toContain(next.reply)
+      expect(wrapper.get(history).text()).toMatch(/safety_buffering\s*[:=]?\s*(?:—|missing|not returned)/i)
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+    })
+
+    it('test chat requires explicit egress if the last proxy is removed and excludes unsaved or unavailable exits', async () => {
+      const wrapper = await openSaved([12, 26, 37])
+      expect(choices(wrapper)).toEqual(['0', '12'])
+      expect(route(wrapper).element.value).toBe('')
+      await wrapper.get(message).setValue('Choose a route')
+      await wrapper.get('[data-testid="affinity-proxies"] input[value="83"]').setValue(true)
+      expect(choices(wrapper)).toEqual(['0', '12'])
+      expect(canSend(wrapper)).toBe(false)
+      await wrapper.get(send).trigger('click')
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      await route(wrapper).setValue('0')
+      expect(canSend(wrapper)).toBe(true)
+      expect(continueAstraChat).not.toHaveBeenCalled()
+    })
+
+    it('test chat unavailable after eight turns keeps history and release on a saved proxy', async () => {
+      const turns = Array.from({ length: 8 }, (_, index) => ({
+        ...probe, at: new Date(Date.now() - (7 - index) * 1000).toISOString(),
+        message: index ? `Test ${index + 1}` : probe.message,
+        reply: index ? `Reply ${index + 1}` : probe.reply
+      }))
+      const full = { ...saved, created_at: turns[0].at, turn_count: 8 }
+      listAstraChats.mockResolvedValue({ items: [full] })
+      getAstraChat.mockResolvedValue({ ...full, turns })
+      const wrapper = await openSaved([83])
+      await route(wrapper).setValue('83')
+      expect(route(wrapper).element.value).toBe('83')
+      await wrapper.get(message).setValue('Ninth turn')
+      expect(canSend(wrapper)).toBe(false)
+      await wrapper.get(send).trigger('click')
+      await flushPromises()
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      expect(wrapper.get(history).text()).toContain(probe.reply)
+      expect(wrapper.get(history).text()).toContain('Reply 8')
+      expect(wrapper.get(panel).text()).toMatch(/turn limit|maximum of 8|8[- ]turn limit/i)
+      await wrapper.get(release).trigger('click')
+      await flushPromises()
+      expect(releaseAstraChat.mock.calls).toEqual([[account.id, saved.id]])
+    })
+
+    it('test chat unavailable with saved affinity disabled blocks even direct sends but allows release', async () => {
+      const wrapper = await openAccount([], 'oauth', [83], false)
+      await wrapper.get(panel).get(open).trigger('click')
+      await flushPromises()
+      if (!route(wrapper).element.matches(':disabled')) {
+        await route(wrapper).setValue('0')
+        expect(route(wrapper).element.value).toBe('0')
+      } else {
+        expect(route(wrapper).element.matches(':disabled')).toBe(true)
+      }
+      await wrapper.get(message).setValue('Try a direct turn')
+      expect(canSend(wrapper)).toBe(false)
+      await wrapper.get(send).trigger('click')
+      await flushPromises()
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      expect(wrapper.get(history).text()).toContain(probe.reply)
+      expect(wrapper.get(panel).text()).toMatch(/enable (?:\w+ )*affinity|affinity is disabled/i)
+      await wrapper.get(release).trigger('click')
+      await flushPromises()
+      expect(releaseAstraChat.mock.calls).toEqual([[account.id, saved.id]])
+    })
+
+    it('test chat enforces the 2048 byte limit on UTF-8 messages', async () => {
+      const wrapper = await openSaved()
+      const limit = '界'.repeat(682) + 'ab'
+      expect(canSend(wrapper)).toBe(false)
+      await wrapper.get(message).setValue(limit + 'c')
+      expect(canSend(wrapper)).toBe(false)
+      await wrapper.get(send).trigger('click')
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      await wrapper.get(message).setValue(limit)
+      expect(canSend(wrapper)).toBe(true)
+    })
+
+    it('test chat refreshes the account list and releases only the selected chat', async () => {
+      const other = { ...saved, id: 'c1ff54ac72404108acf7ec92338c8559', proxy_id: 12 }
+      const wrapper = await openAccount([], 'apikey', [12, 83], true)
+      listAstraChats.mockClear().mockResolvedValue({ items: [other, saved] })
+      await wrapper.get('[data-testid="route-refresh"]').trigger('click')
+      await flushPromises()
+      expect(listAstraChats).toHaveBeenCalledWith(account.id)
+      const buttons = wrapper.get(panel).findAll(open)
+      expect(buttons).toHaveLength(2)
+      await buttons[1].trigger('click')
+      await flushPromises()
+      expect(getAstraChat).toHaveBeenCalledWith(account.id, saved.id)
+      releaseAstraChat.mockResolvedValueOnce({ items: [other] })
+      listAstraChats.mockResolvedValue({ items: [other] })
+      await wrapper.get(panel).get(release).trigger('click')
+      await flushPromises()
+      expect(releaseAstraChat.mock.calls).toEqual([[account.id, saved.id]])
+      expect(wrapper.get(panel).findAll(open)).toHaveLength(1)
+      expect(wrapper.get(panel).text()).not.toContain(probe.reply)
+      expect(releaseAstraBinding).not.toHaveBeenCalled()
+      expect(continueAstraChat).not.toHaveBeenCalled()
+    })
+
+    it('test chat survives a saved pool change without silently changing to direct or another proxy', async () => {
+      const wrapper = await openSaved([83, 12])
+      await wrapper.get(message).setValue('Keep pending')
+      await wrapper.get('[data-testid="affinity-proxies"] input[value="83"]').setValue(false)
+      expect(route(wrapper).element.value).toBe('83')
+      await wrapper.get('[data-testid="affinity-save"]').trigger('click')
+      await flushPromises()
+      expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [12] })
+      expect(wrapper.get(panel).findAll(open)).toHaveLength(1)
+      expect(wrapper.get(history).text()).toContain(probe.reply)
+      expect(choices(wrapper)).toEqual(['0', '12'])
+      expect(route(wrapper).element.value).toBe('')
+      expect(canSend(wrapper)).toBe(false)
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      expect(releaseAstraChat).not.toHaveBeenCalled()
+    })
+
+    it('test chat clears history and drafts on account switch and ignores a late reply', async () => {
+      const wrapper = await openSaved()
+      let finish!: (result: typeof continued) => void
+      continueAstraChat.mockReturnValueOnce(new Promise<typeof continued>(resolve => { finish = resolve }))
+      await route(wrapper).setValue('0')
+      await wrapper.get(message).setValue(direct.message)
+      await wrapper.get(send).trigger('click')
+      expect(continueAstraChat).toHaveBeenCalledTimes(1)
+      const other = { ...account, id: 142, name: 'Other account' }
+      const second = { ...saved, id: 'd3f32774285a4b2893f7823c91555e91', proxy_id: 12 }
+      get.mockImplementation(async (url: string) => {
+        if (url === endpoint) return { data: { capacity: 256, items: [] } }
+        if (url === `/admin/accounts/${other.id}/astra-affinity`) {
+          return { data: { enabled: true, proxy_ids: [12], active_bindings: 0 } }
+        }
+        throw new Error(`Unexpected GET ${url}`)
+      })
+      listAstraChats.mockResolvedValue({ items: [second] })
+      getAstraChat.mockResolvedValue({ ...second, turns: [{ ...probe, proxy_id: 12, reply: 'Other probe' }] })
+      await wrapper.setProps({ account: other })
+      await flushPromises()
+      expect(listAstraChats).toHaveBeenCalledWith(other.id)
+      expect(wrapper.get(panel).text()).not.toContain(probe.reply)
+      await wrapper.get(panel).get(open).trigger('click')
+      await flushPromises()
+      expect(getAstraChat).toHaveBeenLastCalledWith(other.id, second.id)
+      finish(continued)
+      await flushPromises()
+      expect(wrapper.get(history).text()).toContain('Other probe')
+      expect(wrapper.get(panel).text()).not.toMatch(/Hello from Tokyo|Try direct|Direct reply/)
+      expect(wrapper.get<HTMLInputElement>(message).element.value).toBe('')
+      expect(route(wrapper).element.value).toBe('12')
+      expect(continueAstraChat).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('Astra retention', () => {
     const panel = '[data-testid="astra-retention"]'
     const entry = '[data-testid="retention-entry"]'
@@ -295,6 +569,54 @@ describe('Astra affinity', () => {
     })
     afterEach(() => {
       vi.useRealTimers()
+    })
+
+    it('test chat pool edits keep removed business bindings inactive until their proxy is saved again', async () => {
+      const wrapper = await openPool()
+      const inactive = '[data-testid="retention-inactive"]'
+      const checkbox = '[data-testid="affinity-proxies"] input[value="83"]'
+      const save = '[data-testid="affinity-save"]'
+      const expectInactive = () => {
+        const group = wrapper.get(panel).get(inactive)
+        expect(group.text()).toContain('Tokyo')
+        expect(group.text()).not.toContain('Osaka')
+        expect(group.html()).not.toContain(tokyo.id)
+        expect(group.find(`${select}:enabled`).exists()).toBe(false)
+        expect(wrapper.get(panel).findAll(`${select}:enabled`)).toHaveLength(1)
+        expect(row(wrapper, 'Osaka').get<HTMLButtonElement>(select).element.disabled).toBe(false)
+      }
+      await wrapper.get(checkbox).setValue(false)
+      getAstraRetention.mockResolvedValue({ ...pool, items: [osaka], inactive: [tokyo], next_switch_at: null })
+      await wrapper.get(save).trigger('click')
+      await flushPromises()
+      expect(put).toHaveBeenCalledWith(affinityUrl, { enabled: true, proxy_ids: [12] })
+      expectInactive()
+      await wrapper.get(checkbox).setValue(true)
+      expectInactive()
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      expect(releaseAstraBinding).not.toHaveBeenCalled()
+      getAstraRetention.mockResolvedValue(pool)
+      await wrapper.get(save).trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll(inactive).some(group => group.text().includes('Tokyo'))).toBe(false)
+      updateAstraRetention.mockResolvedValueOnce({ ...pool, selected_id: tokyo.id, current_id: tokyo.id, next_switch_at: null })
+      await row(wrapper, 'Tokyo').get(select).trigger('click')
+      await flushPromises()
+      expect(updateAstraRetention.mock.calls).toEqual([[account.id, { selected_id: tokyo.id, auto_switch_seconds: 300 }]])
+    })
+
+    it('test chat unavailable until explicit inactive reactivation', async () => {
+      getAstraRetention.mockResolvedValue({ ...pool, items: [osaka], inactive: [tokyo], next_switch_at: null })
+      const wrapper = await openPool()
+      const inactive = wrapper.get(panel).get('[data-testid="retention-inactive"]')
+      expect(inactive.text()).toContain('Tokyo')
+      expect(updateAstraRetention).not.toHaveBeenCalled()
+      updateAstraRetention.mockResolvedValueOnce({ ...pool, selected_id: tokyo.id, current_id: tokyo.id, next_switch_at: null })
+      await inactive.get(select).trigger('click')
+      await flushPromises()
+      expect(updateAstraRetention.mock.calls).toEqual([[account.id, {
+        selected_id: tokyo.id, auto_switch_seconds: 300, restore_inactive: true
+      }]])
     })
 
     it('shows retention before history with masked IDs, proxy details and a live countdown', async () => {
@@ -565,6 +887,30 @@ describe('Astra affinity', () => {
       for (const [field, expected] of Object.entries(metrics)) {
         expect(panel.get(`[data-field="${field}"]`).text()).toMatch(expected)
       }
+    })
+
+    it('test chat list picks up a successful non-match during polling and survives stop without sending', async () => {
+      getAstraProbe.mockResolvedValue({ ...idleProbe, running: true })
+      const wrapper = await openAccount([], 'oauth', [83], true)
+      const chats = () => wrapper.get('[data-testid="astra-test-chats"]').findAll('[data-testid="chat-open"]')
+      expect(chats()).toHaveLength(0)
+      listAstraChats.mockClear().mockResolvedValue({ items: [{
+        id: 'a68075bf647143a99a3c5d48a5a03673', proxy_id: 83, turn_count: 1,
+        created_at: matched.observed_at, updated_at: matched.observed_at, expires_at: '2026-12-24T21:38:51Z'
+      }] })
+      getAstraProbe.mockResolvedValue({
+        ...healthy, attempts: 1, successes: 1, matches: 0, top_p: 0.98, safety_buffering: true,
+        top_p_1_count: 0, safety_false_count: 0, preferred_proxy_id: 0
+      })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(listAstraChats).toHaveBeenCalledWith(account.id)
+      expect(chats()).toHaveLength(1)
+      await wrapper.get(stop).trigger('click')
+      await flushPromises()
+      expect(stopAstraProbe).toHaveBeenCalledWith(account.id)
+      expect(chats()).toHaveLength(1)
+      expect(continueAstraChat).not.toHaveBeenCalled()
+      expect(releaseAstraChat).not.toHaveBeenCalled()
     })
 
     it('probe breakdown shows zero counts and a dash for every percentage without successes', async () => {

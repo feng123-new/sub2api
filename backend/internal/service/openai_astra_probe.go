@@ -41,11 +41,13 @@ type AstraProbeStatus struct {
 type astraProbeRegistry struct {
 	mu     sync.Mutex
 	jobs   map[int64]*astraProbeJob
+	chats  map[string]*astraChatEntry
 	closed bool
 }
 
 // Each start allocates a new job. The pointer identifies its generation.
 type astraProbeJob struct {
+	adminID        int64
 	status         AstraProbeStatus
 	cancel         context.CancelFunc
 	preferredUntil time.Time
@@ -106,6 +108,9 @@ func (s *OpenAIGatewayService) closeAstraProbes() {
 	for _, j := range r.jobs {
 		j.stop()
 	}
+	for _, c := range r.chats {
+		r.removeChatLocked(c)
+	}
 }
 
 // Serialize policy invalidation with admission, including starts still reading settings.
@@ -116,16 +121,31 @@ func (s *OpenAIGatewayService) invalidateAstraPolicy(id int64, p AstraAffinityPo
 	s.reconcileAstraBindings(id, p)
 	r.jobs[id].stop()
 	delete(r.jobs, id)
+	// Keep completed history, but revoke work admitted under the old policy.
+	// The sender owns the reservation until its callback has returned.
+	for _, c := range r.chats {
+		if c.accountID == id && c.cancel != nil {
+			c.cancel()
+		}
+	}
 }
 
-func (s *OpenAIGatewayService) astraProbeInputs(ctx context.Context, id int64) (*Account, []int64, []*Proxy) {
+func (s *OpenAIGatewayService) astraDiagnosticAccount(ctx context.Context, id int64) *Account {
 	a, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil || !a.IsAstraAffinityEligible() || a.ID != id {
-		return nil, nil, nil
+		return nil
 	}
 	selected := *a
 	if !selected.IsSchedulable() || !selected.IsModelSupported(astraAffinityTargetModel) ||
 		resolveOpenAIAccountUpstreamModelForRequest(&selected, astraAffinityTargetModel, false) != astraAffinityTargetModel {
+		return nil
+	}
+	return &selected
+}
+
+func (s *OpenAIGatewayService) astraProbeInputs(ctx context.Context, id int64) (*Account, []int64, []*Proxy) {
+	selected := s.astraDiagnosticAccount(ctx, id)
+	if selected == nil {
 		return nil, nil, nil
 	}
 	policy, err := s.AstraAffinityPolicy(ctx, id)
@@ -136,10 +156,28 @@ func (s *OpenAIGatewayService) astraProbeInputs(ctx context.Context, id int64) (
 	if err != nil || len(pool) == 0 {
 		return nil, nil, nil
 	}
-	return &selected, policy.ProxyIDs, pool
+	return selected, policy.ProxyIDs, pool
 }
 
 func (s *OpenAIGatewayService) StartAstraProbe(ctx context.Context, id int64, check func(context.Context, *Account) AstraProbeResult) (AstraProbeStatus, error) {
+	if check == nil {
+		return AstraProbeStatus{}, ErrAstraProbeUnavailable
+	}
+	return s.startAstraProbe(ctx, id, 0, func(ctx context.Context, a *Account) (AstraProbeResult, string) {
+		return check(ctx, a), ""
+	})
+}
+
+// StartAstraProbeForAdmin binds new seeds to the authenticated starter. A
+// duplicate start returns the existing status without replacing its owner.
+func (s *OpenAIGatewayService) StartAstraProbeForAdmin(ctx context.Context, id, adminID int64, check func(context.Context, *Account) (AstraProbeResult, string)) (AstraProbeStatus, error) {
+	if adminID <= 0 {
+		return AstraProbeStatus{}, ErrAstraProbeUnavailable
+	}
+	return s.startAstraProbe(ctx, id, adminID, check)
+}
+
+func (s *OpenAIGatewayService) startAstraProbe(ctx context.Context, id, adminID int64, check func(context.Context, *Account) (AstraProbeResult, string)) (AstraProbeStatus, error) {
 	if s == nil || id <= 0 || s.accountRepo == nil || check == nil {
 		return AstraProbeStatus{}, ErrAstraProbeUnavailable
 	}
@@ -177,7 +215,7 @@ func (s *OpenAIGatewayService) StartAstraProbe(ctx context.Context, id int64, ch
 	}
 	// The initiating request owns admission only, never the background worker.
 	worker, cancel := context.WithCancel(context.Background())
-	j := &astraProbeJob{cancel: cancel, status: AstraProbeStatus{Running: true}}
+	j := &astraProbeJob{adminID: adminID, cancel: cancel, status: AstraProbeStatus{Running: true}}
 	if previous != nil {
 		preferred := previous.snapshot().PreferredProxyID
 		for _, p := range pool {
@@ -191,7 +229,7 @@ func (s *OpenAIGatewayService) StartAstraProbe(ctx context.Context, id int64, ch
 	return j.snapshot(), nil
 }
 
-func (s *OpenAIGatewayService) runAstraProbe(ctx context.Context, id int64, ids []int64, j *astraProbeJob, check func(context.Context, *Account) AstraProbeResult) {
+func (s *OpenAIGatewayService) runAstraProbe(ctx context.Context, id int64, ids []int64, j *astraProbeJob, check func(context.Context, *Account) (AstraProbeResult, string)) {
 	r := &s.astraProbes
 	proxyID := j.status.PreferredProxyID
 	rotate := false
@@ -237,7 +275,7 @@ func (s *OpenAIGatewayService) runAstraProbe(ctx context.Context, id int64, ids 
 			return 0
 		}
 		started := time.Now()
-		result := check(attemptCtx, a)
+		result, reply := check(attemptCtx, a)
 		finished := time.Now()
 		// Keep explicit failures terminal or retryable as classified; never prefer a late success.
 		if attemptCtx.Err() == context.DeadlineExceeded && (result.Outcome == "ok" || result.Outcome == "") {
@@ -256,6 +294,7 @@ func (s *OpenAIGatewayService) runAstraProbe(ctx context.Context, id int64, ids 
 		st.TopP, st.SafetyBuffering = cloneAstraScalar(result.TopP), cloneAstraScalar(result.SafetyBuffering)
 		switch result.Outcome {
 		case "ok":
+			r.seedChatLocked(id, j.adminID, proxyID, reply, result, finished)
 			st.Successes++
 			if st.TopP != nil {
 				switch *st.TopP {

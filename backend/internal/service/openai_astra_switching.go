@@ -13,6 +13,7 @@ var ErrInvalidAstraRetention = errors.New("invalid Astra retention")
 
 type AstraRetentionState struct {
 	Items             []AstraRetainedBinding `json:"items"`
+	Inactive          []AstraRetainedBinding `json:"inactive,omitempty"`
 	SelectedID        string                 `json:"selected_id"`
 	CurrentID         string                 `json:"current_id"`
 	AutoSwitchSeconds int                    `json:"auto_switch_seconds"`
@@ -229,18 +230,50 @@ func (s *OpenAIGatewayService) AstraRetention(ctx context.Context, id int64) (As
 	probe := s.AstraProbeStatus(id)
 	c.mu.Lock()
 	c.switchLocked(id, pool, probe, &state.AutoSwitchSeconds, &state)
+	for _, b := range c.inactive {
+		if b.accountID == id {
+			state.Inactive = append(state.Inactive, b.AstraRetainedBinding)
+		}
+	}
 	c.mu.Unlock()
-	slices.SortFunc(state.Items, func(a, b AstraRetainedBinding) int {
+	byLastUse := func(a, b AstraRetainedBinding) int {
 		if order := b.LastUsedAt.Compare(a.LastUsedAt); order != 0 {
 			return order
 		}
 		return cmp.Compare(a.ID, b.ID)
-	})
+	}
+	slices.SortFunc(state.Items, byLastUse)
+	slices.SortFunc(state.Inactive, byLastUse)
 	return state, nil
 }
 
+func (c *astraBindingCache) selectableLocked(id int64, selectedID string, pool []*Proxy, restoreInactive bool) bool {
+	now := time.Now()
+	c.pruneLocked(now)
+	eligible := func(b astraBinding) bool {
+		proxy := astraPoolProxy(pool, b.ProxyID)
+		return b.accountID == id && b.explicit && proxy != nil && !proxy.IsExpired(now)
+	}
+	if retired, ok := c.inactive[selectedID]; ok {
+		_, occupied := c.byScope[retired.scope]
+		return restoreInactive && !occupied && eligible(retired.astraBinding)
+	}
+	for _, b := range c.byScope {
+		if b.ID == selectedID {
+			return eligible(b)
+		}
+	}
+	return false
+}
+
+// SetAstraRetention treats a nonempty ID from an internal caller as an explicit selection.
 func (s *OpenAIGatewayService) SetAstraRetention(ctx context.Context, id int64, selectedID string, seconds int) error {
-	if s == nil || id <= 0 || !validAstraSwitchSeconds(seconds) {
+	return s.UpdateAstraRetention(ctx, id, selectedID, seconds, selectedID != "")
+}
+
+// UpdateAstraRetention requires explicit consent to restore an inactive binding.
+func (s *OpenAIGatewayService) UpdateAstraRetention(ctx context.Context, id int64, selectedID string, seconds int, restoreInactive bool) error {
+	if s == nil || id <= 0 || !validAstraSwitchSeconds(seconds) || (restoreInactive && selectedID == "") {
 		return ErrInvalidAstraRetention
 	}
 	c := &s.astraBindings
@@ -257,22 +290,15 @@ func (s *OpenAIGatewayService) SetAstraRetention(ctx context.Context, id int64, 
 	if err != nil {
 		return err
 	}
-	if selectedID != "" {
-		c.mu.Lock()
-		now := time.Now()
-		found := false
-		for _, b := range c.byScope {
-			if b.accountID == id && b.ID == selectedID && b.explicit && now.Before(b.ExpiresAt) && astraPoolProxy(pool, b.ProxyID) != nil {
-				found = true
-				break
+	if previous != seconds {
+		if selectedID != "" {
+			c.mu.Lock()
+			valid := c.selectableLocked(id, selectedID, pool, restoreInactive)
+			c.mu.Unlock()
+			if !valid {
+				return ErrInvalidAstraRetention
 			}
 		}
-		c.mu.Unlock()
-		if !found {
-			return ErrInvalidAstraRetention
-		}
-	}
-	if previous != seconds {
 		if err := s.settingService.settingRepo.Set(ctx, astraSwitchKey(id), strconv.Itoa(seconds)); err != nil {
 			return err
 		}
@@ -280,6 +306,18 @@ func (s *OpenAIGatewayService) SetAstraRetention(ctx context.Context, id int64, 
 	probe := s.AstraProbeStatus(id)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A completion can claim the scope while settings I/O runs. Check ownership
+	// and restore under the same lock, without renewing the original deadline.
+	if selectedID != "" {
+		if !c.selectableLocked(id, selectedID, pool, restoreInactive) {
+			return ErrInvalidAstraRetention
+		}
+		if retired, ok := c.inactive[selectedID]; ok {
+			c.invalidateLocked(astraInvalidation{scope: retired.scope})
+			delete(c.inactive, selectedID)
+			c.byScope[retired.scope] = retired.astraBinding
+		}
+	}
 	for scope, b := range c.byScope {
 		if b.accountID == id && b.selected != (b.ID == selectedID) {
 			b.selected = b.ID == selectedID

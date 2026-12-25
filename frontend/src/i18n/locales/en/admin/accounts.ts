@@ -24,6 +24,8 @@ export default {
         proxyId: 'Proxy ID'
       },
       astraRetention: {
+        inactive: 'Inactive bindings',
+        inactiveHint: 'These bindings are kept until expiry. To select one again, enable affinity and save its active proxy in the pool. You can also release it.',
         title: 'Retained conversation routes',
         count: 'Bindings: {count}',
         scope: 'Only new conversations on this account with an explicit session ID inherit the proxy preference. Existing conversations keep their routes. No sessions or tokens are copied.',
@@ -51,6 +53,30 @@ export default {
         readError: 'Could not read retained routes. The list may be stale. Refresh to try again.',
         actionError: 'Could not confirm the change. Refresh before trying again.',
         applied: 'Switch interval saved.'
+      },
+      astraChats: {
+        lifetime: 'Up to {maxTurns} turns, including the initial “hi”. Chats are stored in memory and expire after 1 hour of inactivity or on restart.',
+        full: 'This chat has reached the {maxTurns}-turn limit. Select another chat to continue.',
+        disabled: 'Enable affinity and save the settings before sending, even for a direct connection.',
+        expired: 'This chat has expired. Select another chat to continue.',
+        title: 'Probe test chats',
+        hint: 'Only successful probes appear here. Each message uses quota and replays a limited amount of this test chat through the chosen route. Response metadata does not affect routing.',
+        empty: 'No saved probe chats for this account.',
+        choose: 'Select a chat to view its messages.',
+        turns: 'Turns: {count}',
+        expires: 'Expires {time}',
+        message: 'Message',
+        reply: 'Assistant',
+        route: 'Route for the next message',
+        chooseRoute: 'Choose a route',
+        bytes: '{count} / 2048 bytes',
+        send: 'Send',
+        sending: 'Sending…',
+        release: 'Release chat',
+        listError: 'Could not refresh the chat list. Refresh to try again.',
+        openError: 'Could not open this chat. Refresh the list and select it again.',
+        sendError: 'Could not confirm delivery. Reopen the chat to check its history before sending again.',
+        releaseError: 'Could not confirm release. Refresh the list before trying again.'
       },
       astraProbe: {
         title: 'Astra health monitor',

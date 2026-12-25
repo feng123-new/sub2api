@@ -126,11 +126,17 @@
         </section>
       </div>
 
+      <AstraTestChats
+        v-if="scopeId != null" :key="`chats-${scopeId}`" :account-id="scopeId"
+        :affinity-enabled="saved?.enabled === true" :routes="chatRoutes" :proxy-label="proxyLabel" :saving="saving" :now="now"
+        :refresh="refresh + settingsRevision + chatRevision"
+      />
+
       <AstraRetentionPanel
         v-if="account && scopeId != null" :key="scopeId"
         :account-id="scopeId" :default-proxy-id="account.proxy_id" :affinity="saved"
-        :available="proxyState === 'loading' || proxyState === 'error' ? [] : available"
-        :proxy-label="proxyLabel" :saving="saving" :refresh="refresh + retentionRevision"
+        :available="liveProxies"
+        :proxy-label="proxyLabel" :saving="saving" :refresh="refresh + settingsRevision"
         @busy="retentionBusy = $event" @released="activeBindings = $event"
       />
 
@@ -240,6 +246,7 @@ import {
 import type { Proxy as AccountProxy } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import AstraRetentionPanel from './AstraRetentionPanel.vue'
+import AstraTestChats from './AstraTestChats.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTime } from '@/utils/format'
 
@@ -273,7 +280,8 @@ const maxProxies = 16
 const draft = ref<Pick<AstraAffinity, 'enabled' | 'proxy_ids'> | null>(null)
 const activeBindings = ref<number>()
 const retentionBusy = ref(false)
-const retentionRevision = ref(0)
+const settingsRevision = ref(0)
+const chatRevision = ref(0)
 let affinityVersion = 0
 const settingsFailed = ref(false)
 const settingsRetry = ref(0)
@@ -288,6 +296,11 @@ const unavailable = computed(() => {
   return draft.value?.proxy_ids.filter(id => !ids.has(id)) ?? []
 })
 const saved = shallowRef<AstraAffinity | null>(null)
+const liveProxies = computed(() => props.proxyState === 'loading' || props.proxyState === 'error' ? [] : available.value)
+const chatRoutes = computed(() => {
+  const settings = saved.value
+  return settings?.enabled ? liveProxies.value.filter(proxy => proxy.id > 0 && settings.proxy_ids.includes(proxy.id)) : []
+})
 const probe = shallowRef<AstraProbe | null>(null)
 const probeBusy = ref(false)
 const probeError = ref<'readError' | 'actionError' | null>(null)
@@ -375,6 +388,11 @@ async function requestProbe(action: 'read' | 'start' | 'stop') {
   try {
     const result = await request(id)
     if (version !== probeVersion) return
+    const previous = probe.value
+    if (result.successes > 0 && (action === 'start' || (previous && (result.successes !== previous.successes ||
+      (result.outcome === 'ok' && result.last_checked_at !== previous.last_checked_at))))) {
+      chatRevision.value++
+    }
     probe.value = result
     probeError.value = null
   } catch {
@@ -391,7 +409,11 @@ async function requestProbe(action: 'read' | 'start' | 'stop') {
 }
 
 watch(scopeId, (id, _, onCleanup) => {
-  onCleanup(invalidateProbe)
+  let clock: ReturnType<typeof setInterval> | undefined
+  onCleanup(() => {
+    invalidateProbe()
+    clearInterval(clock)
+  })
   // Reset both operations before reading the next account, even if the old save is pending.
   saving.value = false
   retentionBusy.value = false
@@ -400,7 +422,11 @@ watch(scopeId, (id, _, onCleanup) => {
   probe.value = null
   probeError.value = null
   probeBusy.value = false
-  if (id != null) void requestProbe('read')
+  if (id != null) {
+    now.value = Date.now()
+    clock = setInterval(() => { now.value = Date.now() }, 1000)
+    void requestProbe('read')
+  }
 }, { immediate: true })
 watch(refresh, () => void requestProbe('read'))
 
@@ -451,7 +477,7 @@ async function saveAffinity() {
     draft.value = { enabled: settings.enabled, proxy_ids: [...settings.proxy_ids] }
     activeBindings.value = settings.active_bindings
     saveResult.value = 'success'
-    retentionRevision.value++
+    settingsRevision.value++
     // A changed pool cancels the job server-side. Discard the old route before re-reading it.
     probe.value = null
     probeError.value = null

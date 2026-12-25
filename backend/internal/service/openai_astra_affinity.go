@@ -31,17 +31,24 @@ type astraBinding struct {
 	selected  bool
 }
 
+// The original prehashed scope is private and may now have a different owner.
+type astraInactiveBinding struct {
+	astraBinding
+	scope string
+}
+
 type astraBindingCache struct {
 	settingsMu sync.Mutex // Admin writers take this before probe and cache locks.
 	mu         sync.Mutex
 	byScope    map[string]astraBinding
+	inactive   map[string]astraInactiveBinding // Opaque binding ID, never a routing index.
 	switches   map[int64]astraSwitchClock
 	generation uint64
 	history    []astraInvalidation
 }
 
-// A nonempty scope releases one conversation. Otherwise the policy applies
-// to all routes on the account, with a zero policy representing a full clear.
+// A scope revokes pending turns for one account on release, or for all prior
+// owners on restoration (accountID zero). Otherwise apply the account policy.
 type astraInvalidation struct {
 	accountID int64
 	scope     string
@@ -73,14 +80,11 @@ func (c *astraBindingCache) routeValidLocked(a *Account) bool {
 	route := a.astraAffinity
 	for seq := a.astraGeneration; seq < c.generation; seq++ {
 		event := c.history[seq%astraBindingCapacity]
-		if event.accountID != a.ID {
-			continue
-		}
 		if event.scope != "" {
-			if event.scope == route.scope {
+			if event.scope == route.scope && (event.accountID == 0 || event.accountID == a.ID) {
 				return false
 			}
-		} else if !event.policy.allowsBinding(a.HasAstraProxyOverride(), route.proxyID) {
+		} else if event.accountID == a.ID && !event.policy.allowsBinding(a.HasAstraProxyOverride(), route.proxyID) {
 			return false
 		}
 	}
@@ -127,16 +131,25 @@ func (s *OpenAIGatewayService) RememberAstraAffinity(account *Account, result *O
 	// A lookup hit can expire or be replaced before completion. Conversely,
 	// multiple WS turns can complete on the same original account copy.
 	reused := exists && binding.accountID == account.ID && binding.ProxyID == route.proxyID && now.Before(binding.ExpiresAt)
-	if !exists && len(cache.byScope) >= astraBindingCapacity {
-		// Evict the earliest expiry, preferring expired entries over live ones.
-		var oldest string
+	if !exists && len(cache.byScope)+len(cache.inactive) >= astraBindingCapacity {
+		// Share the expiry budget, evicting inactive metadata first on ties.
+		var oldestScope, oldestID string
 		var expiry time.Time
 		for scope, candidate := range cache.byScope {
-			if oldest == "" || candidate.ExpiresAt.Before(expiry) {
-				oldest, expiry = scope, candidate.ExpiresAt
+			if oldestScope == "" || candidate.ExpiresAt.Before(expiry) {
+				oldestScope, expiry = scope, candidate.ExpiresAt
 			}
 		}
-		delete(cache.byScope, oldest)
+		for id, candidate := range cache.inactive {
+			if expiry.IsZero() || !candidate.ExpiresAt.After(expiry) {
+				oldestID, expiry = id, candidate.ExpiresAt
+			}
+		}
+		if oldestID != "" {
+			delete(cache.inactive, oldestID)
+		} else {
+			delete(cache.byScope, oldestScope)
+		}
 	}
 	if reused {
 		binding.ReuseCount++
@@ -171,6 +184,11 @@ func (s *OpenAIGatewayService) astraCandidate(scope string) (accountID, proxyID 
 }
 
 func (c *astraBindingCache) pruneLocked(now time.Time) {
+	for id, binding := range c.inactive {
+		if !now.Before(binding.ExpiresAt) {
+			delete(c.inactive, id)
+		}
+	}
 	for scope, binding := range c.byScope {
 		if !now.Before(binding.ExpiresAt) {
 			delete(c.byScope, scope)
@@ -201,9 +219,14 @@ func (s *OpenAIGatewayService) ReleaseAstraBinding(id int64, bindingID string) b
 	defer cache.settingsMu.Unlock()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	now := time.Now()
+	cache.pruneLocked(time.Now())
+	if b, ok := cache.inactive[bindingID]; ok && b.accountID == id {
+		// Removal already revoked the old route. Do not revoke its replacement.
+		delete(cache.inactive, bindingID)
+		return true
+	}
 	for scope, binding := range cache.byScope {
-		if binding.accountID == id && binding.ID == bindingID && now.Before(binding.ExpiresAt) {
+		if binding.accountID == id && binding.ID == bindingID {
 			delete(cache.byScope, scope)
 			cache.invalidateLocked(astraInvalidation{accountID: id, scope: scope})
 			return true
@@ -223,9 +246,26 @@ func (s *OpenAIGatewayService) reconcileAstraBindings(id int64, policy AstraAffi
 	defer cache.mu.Unlock()
 	policy.ProxyIDs = slices.Clone(policy.ProxyIDs)
 	cache.invalidateLocked(astraInvalidation{accountID: id, policy: policy})
+	cache.pruneLocked(time.Now())
+	if !policy.Enabled {
+		delete(cache.switches, id)
+		for key, binding := range cache.inactive {
+			if binding.accountID == id {
+				delete(cache.inactive, key)
+			}
+		}
+	}
 	for scope, binding := range cache.byScope {
-		if binding.accountID == id && !policy.allowsBinding(binding.explicit, binding.ProxyID) {
-			delete(cache.byScope, scope)
+		if binding.accountID != id || policy.allowsBinding(binding.explicit, binding.ProxyID) {
+			continue
+		}
+		delete(cache.byScope, scope)
+		if policy.Enabled {
+			if cache.inactive == nil {
+				cache.inactive = make(map[string]astraInactiveBinding)
+			}
+			binding.selected = false
+			cache.inactive[binding.ID] = astraInactiveBinding{astraBinding: binding, scope: scope}
 		}
 	}
 }
