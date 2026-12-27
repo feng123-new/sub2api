@@ -279,7 +279,7 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isClaudeSafeguardForAccount(account, statusCode, upstreamBody) {
 		return false
 	}
-	if hit, _, _, _, _ := DetectOpenAIUpstreamSafetyRefusal(statusCode, upstreamBody); hit {
+	if isOpenAIUpstreamSafetyRefusal(statusCode, upstreamBody) {
 		return false
 	}
 	if _, hit := classifyOpenAIUpstreamPolicyRejection(statusCode, upstreamMsg, upstreamBody); hit {
@@ -550,15 +550,19 @@ func openAIUpstreamErrorBodyReadLimitForConfig(cfg *config.Config) int64 {
 }
 
 func (s *OpenAIGatewayService) readUpstreamErrorBody(resp *http.Response) []byte {
+	body, _ := s.readUpstreamErrorBodyWithError(resp)
+	return body
+}
+
+func (s *OpenAIGatewayService) readUpstreamErrorBodyWithError(resp *http.Response) ([]byte, error) {
 	if resp == nil || resp.Body == nil {
-		return nil
+		return nil, io.ErrUnexpectedEOF
 	}
 	cfg := (*config.Config)(nil)
 	if s != nil {
 		cfg = s.cfg
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, openAIUpstreamErrorBodyReadLimitForConfig(cfg)))
-	return body
+	return io.ReadAll(io.LimitReader(resp.Body, openAIUpstreamErrorBodyReadLimitForConfig(cfg)))
 }
 
 func (s *OpenAIGatewayService) handleFailoverSideEffects(ctx context.Context, resp *http.Response, account *Account, responseBody []byte, canonicalModel ...string) bool {
@@ -590,13 +594,18 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			UpstreamStatus: resp.StatusCode,
 		})
 		setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(body), 2048))
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		contentType := resp.Header.Get("Content-Type")
-		if contentType == "" {
-			contentType = "application/json"
-		}
 		MarkResponseCommitted(c)
-		c.Data(openAICyberPolicyClientStatus(account, resp.StatusCode), contentType, body)
+		clientStatus := openAICyberPolicyClientStatus(account, resp.StatusCode)
+		if isOpenAISSEStreamCommitted(c) {
+			writeOpenAICompactSSEFailureWithCode(c, clientStatus, code, firstNonEmpty(cyberMsg, "Upstream request failed"))
+		} else {
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			contentType := resp.Header.Get("Content-Type")
+			if contentType == "" {
+				contentType = "application/json"
+			}
+			c.Data(clientStatus, contentType, body)
+		}
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -614,14 +623,18 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			UpstreamRequestID: resp.Header.Get("x-request-id"),
 		})
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		MarkResponseCommitted(c)
-		c.JSON(http.StatusForbidden, gin.H{
-			"error": gin.H{
-				"type":    "invalid_request_error",
-				"message": clientMsg,
-			},
-		})
+		if isOpenAISSEStreamCommitted(c) {
+			writeOpenAICompactSSERequestScopedFailureEvent(c, http.StatusForbidden, "invalid_request_error", "content_policy_violation", clientMsg)
+		} else {
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			c.JSON(http.StatusForbidden, gin.H{
+				"error": gin.H{
+					"type":    "invalid_request_error",
+					"message": clientMsg,
+				},
+			})
+		}
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 
@@ -633,12 +646,16 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	safeguardHit := MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, body, nil, markModels...)
 	policyHit := safeguardHit || MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 	if rejection, hit := recordOpenAIPolicyFallback(c, account, resp, body, policyHit); hit {
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		contentType := resp.Header.Get("Content-Type")
-		if contentType == "" {
-			contentType = "application/json"
+		if isOpenAISSEStreamCommitted(c) {
+			writeOpenAICompactSSERequestScopedFailureEvent(c, rejection.ClientStatus, "invalid_request_error", rejection.Reason, rejection.Message)
+		} else {
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			contentType := resp.Header.Get("Content-Type")
+			if contentType == "" {
+				contentType = "application/json"
+			}
+			c.Data(rejection.ClientStatus, contentType, body)
 		}
-		c.Data(rejection.ClientStatus, contentType, body)
 		return nil, fmt.Errorf("openai upstream policy rejection: %s", rejection.Reason)
 	}
 
@@ -699,12 +716,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		"Upstream request failed",
 	); matched {
 		MarkResponseCommitted(c)
-		c.JSON(status, gin.H{
-			"error": gin.H{
-				"type":    errType,
-				"message": errMsg,
-			},
-		})
+		writeOpenAIJSONOrCommittedSSEError(c, status, errType, errMsg)
 		if upstreamMsg == "" {
 			upstreamMsg = errMsg
 		}
@@ -729,12 +741,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			Detail:             upstreamDetail,
 		})
 		MarkResponseCommitted(c)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": gin.H{
-				"type":    "upstream_error",
-				"message": "Upstream gateway error",
-			},
-		})
+		writeOpenAIJSONOrCommittedSSEError(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d (not in custom error codes)", resp.StatusCode)
 		}
@@ -860,17 +867,26 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	// own cooldown hint is safe to forward (see UpstreamRateLimitRetryAfterSeconds).
 	SetUpstreamRateLimitRetryAfter(c, resp.StatusCode, resp.Header, body, s.cfg)
 
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": errMsg,
-		},
-	})
+	writeOpenAIJSONOrCommittedSSEError(c, statusCode, errType, errMsg)
 
 	if upstreamMsg == "" {
 		return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 	}
 	return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
+}
+
+func writeOpenAIJSONOrCommittedSSEError(c *gin.Context, statusCode int, errType, message string) {
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSEFailureMessage(c, statusCode, errType, message)
+		return
+	}
+	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	c.JSON(statusCode, gin.H{
+		"error": gin.H{
+			"type":    errType,
+			"message": message,
+		},
+	})
 }
 
 // compatErrorWriter is the signature for format-specific error writers used by

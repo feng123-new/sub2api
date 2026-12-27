@@ -89,6 +89,64 @@ func openAIWSPassthroughControlClose(cause error) (coderws.StatusCode, string) {
 	return coderws.StatusGoingAway, "websocket request canceled"
 }
 
+// openAIWSPassthroughImageTracker tracks image_generation_call outputs per WS
+// passthrough turn and across the full connection so BillingModeImage turns
+// never under-bill as zero images.
+type openAIWSPassthroughImageTracker struct {
+	mu         sync.Mutex
+	turn       *openAIImageOutputCounter
+	totalCount int
+	totalSizes []string
+}
+
+func newOpenAIWSPassthroughImageTracker() *openAIWSPassthroughImageTracker {
+	return &openAIWSPassthroughImageTracker{
+		turn: newOpenAIImageOutputCounter(),
+	}
+}
+
+func (t *openAIWSPassthroughImageTracker) Observe(msgType coderws.MessageType, payload []byte) {
+	if t == nil || msgType != coderws.MessageText || len(payload) == 0 {
+		return
+	}
+	t.mu.Lock()
+	t.turn.AddSSEData(payload)
+	t.mu.Unlock()
+}
+
+func (t *openAIWSPassthroughImageTracker) CompleteTurn() (int, []string) {
+	if t == nil {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	count := t.turn.Count()
+	sizes := t.turn.Sizes()
+	if count > 0 {
+		t.totalCount += count
+		t.totalSizes = append(t.totalSizes, sizes...)
+	}
+	t.turn = newOpenAIImageOutputCounter()
+	return count, sizes
+}
+
+func (t *openAIWSPassthroughImageTracker) Finish() (int, []string) {
+	if t == nil {
+		return 0, nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	finalCount := t.totalCount + t.turn.Count()
+	var finalSizes []string
+	if len(t.totalSizes) > 0 {
+		finalSizes = append(finalSizes, t.totalSizes...)
+	}
+	if rem := t.turn.Sizes(); len(rem) > 0 {
+		finalSizes = append(finalSizes, rem...)
+	}
+	return finalCount, finalSizes
+}
+
 // openAIWSPolicyEnforcingFrameConn wraps a client-side FrameConn and runs
 // every client→upstream frame through the OpenAI Fast Policy. It is the
 // passthrough-relay equivalent of the parseClientPayload integration in the
@@ -256,21 +314,8 @@ func (q *openAIWSPassthroughImageTurns) pop() openAIWSPassthroughImageTurnConfig
 	return config
 }
 
-func populateOpenAIWSPassthroughImageResult(
-	result *OpenAIForwardResult,
-	config openAIWSPassthroughImageTurnConfig,
-	counter *openAIImageOutputCounter,
-) {
-	if result == nil || counter == nil {
-		return
-	}
-	imageCount := counter.Count()
-	if imageCount <= 0 {
-		return
-	}
-	result.ImageCount = imageCount
-	result.ImageOutputSizes = counter.Sizes()
-	if !config.imageIntent {
+func (config openAIWSPassthroughImageTurnConfig) applyTo(result *OpenAIForwardResult) {
+	if result.ImageCount <= 0 || !config.imageIntent {
 		return
 	}
 	result.ImageSize = config.sizeTier
@@ -308,12 +353,12 @@ func (m *openAIWSPassthroughUsageMeta) initFromFirstFrame(policyOutput []byte, m
 	m.storeTurnModels(m.sessionRequestModel, policyOutput)
 }
 
-func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, modelCandidates ...string) {
+func (m *openAIWSPassthroughUsageMeta) captureRequestedReasoningEffort(originalBody []byte, effectiveTargetModel string, clientModelCandidates ...string) {
 	if m == nil {
 		return
 	}
-	candidates := append([]string{m.sessionRequestModel}, modelCandidates...)
-	m.requestedReasoningEffort.Store(CanonicalRequestedReasoningEffort(originalBody, candidates...))
+	clientModel := firstNonEmpty(append(clientModelCandidates, m.sessionRequestModel)...)
+	m.requestedReasoningEffort.Store(ResolveRequestedReasoningEffort(originalBody, clientModel, effectiveTargetModel))
 }
 
 func (m *openAIWSPassthroughUsageMeta) updateSessionRequestModel(payload []byte) {
@@ -1016,7 +1061,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// goroutine）和 OnTurnComplete / final result（runUpstreamToClient
 	// goroutine）之间同步当前 turn 的 usage metadata。
 	usageMeta.initFromFirstFrame(firstClientMessage, capturedSessionModel)
-	usageMeta.captureRequestedReasoningEffort(originalFirstClientMessage, capturedSessionModel)
+	usageMeta.captureRequestedReasoningEffort(originalFirstClientMessage, capturedSessionModel, initialRequestModel)
 	_, initialUpstreamModel := usageMeta.turnModels(initialRequestModel)
 	SetOpsUpstreamModel(c, initialUpstreamModel)
 	wsURL, err := s.buildOpenAIResponsesWSURL(account)
@@ -1250,6 +1295,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					payload = accountScopedPayload
 				}
 			}
+			var originalResponseCreate []byte
 			if isResponseCreate {
 				if responsesLite {
 					litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(c, payload, account)
@@ -1258,13 +1304,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 					payload = litePayload
 				}
-				originalResponseCreate := payload
+				originalResponseCreate = payload
 				if next, policyErr := applyOpenAIWSReasoningEffortPolicy(payload, hooks); policyErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 				} else {
 					payload = next
 				}
-				usageMeta.captureRequestedReasoningEffort(originalResponseCreate)
 			}
 			if updated := openAIWSPassthroughPolicyModelFromSessionFrame(account, payload); updated != "" {
 				if account.HasAstraProxyOverride() && updated != astraAffinityTargetModel {
@@ -1364,6 +1409,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if imageConfigErr := imageTurns.push(out, contextPolicyModel, account.Platform); imageConfigErr != nil {
 				return out, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", imageConfigErr)
 			}
+			usageMeta.captureRequestedReasoningEffort(originalResponseCreate, model, requestModelForThisFrame)
 			usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 			_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 			SetOpsUpstreamModel(c, actualModel)
@@ -1413,21 +1459,15 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 		}
 	}
-	turnImageCounter := newOpenAIImageOutputCounter()
-	finalImageCount := 0
-	finalImageOutputSizes := make([]string, 0)
-	finalImageConfig := openAIWSPassthroughImageTurnConfig{}
+	imageTracker := newOpenAIWSPassthroughImageTracker()
+	var finalImageConfig openAIWSPassthroughImageTurnConfig
 	completeImageTurn := func(result *OpenAIForwardResult) {
 		config := imageTurns.pop()
-		populateOpenAIWSPassthroughImageResult(result, config, turnImageCounter)
-		if imageCount := turnImageCounter.Count(); imageCount > 0 {
-			finalImageCount += imageCount
-			finalImageOutputSizes = append(finalImageOutputSizes, turnImageCounter.Sizes()...)
-			if config.imageIntent {
-				finalImageConfig = config
-			}
+		result.ImageCount, result.ImageOutputSizes = imageTracker.CompleteTurn()
+		config.applyTo(result)
+		if result.ImageCount > 0 && config.imageIntent {
+			finalImageConfig = config
 		}
-		turnImageCounter = newOpenAIImageOutputCounter()
 	}
 
 	firstTurnStartedAt := time.Time{}
@@ -1573,7 +1613,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if msgType != coderws.MessageText {
 					return nil
 				}
-				turnImageCounter.AddSSEData(payload)
+				imageTracker.Observe(msgType, payload)
 				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
@@ -1585,6 +1625,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				case "response.incomplete":
 					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+				default:
+					if IsOpenAIRefusalStreamEvent(eventType, payload) {
+						MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+					}
 				}
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
@@ -1648,24 +1692,24 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		status, reason := openAIWSPassthroughControlClose(cause)
 		return NewOpenAIWSClientCloseError(status, reason, cause)
 	}
+	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
+	// Drain only the unfinished turn for error billing. Finish includes it in the connection total.
 	var partialTurnResult *OpenAIForwardResult
-	if turnImageCounter.Count() > 0 {
-		if relayExit != nil {
-			partialRequestModel, partialUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
-			partialTurnResult = &OpenAIForwardResult{
-				Model:           partialRequestModel,
-				UpstreamModel:   openAIWSDifferentModel(partialRequestModel, partialUpstreamModel),
-				ServiceTier:     usageMeta.serviceTier.Load(),
-				ReasoningEffort: usageMeta.reasoningEffort.Load(),
-				Stream:          true,
-				OpenAIWSMode:    true,
-				ResponseHeaders: cloneHeader(handshakeHeaders),
-			}
-		}
-		completeImageTurn(partialTurnResult)
+	remaining := &OpenAIForwardResult{}
+	completeImageTurn(remaining)
+	if relayExit != nil && remaining.ImageCount > 0 {
+		partialTurnResult = remaining
+		partialTurnResult.Model = resultRequestModel
+		partialTurnResult.UpstreamModel = openAIWSDifferentModel(resultRequestModel, resultUpstreamModel)
+		partialTurnResult.ServiceTier = usageMeta.serviceTier.Load()
+		partialTurnResult.ReasoningEffort = usageMeta.reasoningEffort.Load()
+		partialTurnResult.RequestedReasoningEffort = usageMeta.requestedReasoningEffort.Load()
+		partialTurnResult.Stream = true
+		partialTurnResult.OpenAIWSMode = true
+		partialTurnResult.ResponseHeaders = cloneHeader(handshakeHeaders)
 	}
 
-	resultRequestModel, resultUpstreamModel := usageMeta.turnModels(relayResult.RequestModel)
+	finalImageCount, finalImageSizes := imageTracker.Finish()
 	result := &OpenAIForwardResult{
 		RequestID: relayResult.RequestID,
 		Usage: OpenAIUsage{
@@ -1692,16 +1736,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		ResponseHeaders:               cloneHeader(handshakeHeaders),
 		Duration:                      relayResult.Duration,
 		FirstTokenMs:                  relayResult.FirstTokenMs,
+		ImageCount:                    finalImageCount,
+		ImageOutputSizes:              finalImageSizes,
 	}
-	if finalImageCount > 0 {
-		result.ImageCount = finalImageCount
-		result.ImageOutputSizes = finalImageOutputSizes
-		if finalImageConfig.imageIntent {
-			result.ImageSize = finalImageConfig.sizeTier
-			result.ImageInputSize = finalImageConfig.inputSize
-			result.BillingModel = finalImageConfig.model
-		}
-	}
+	finalImageConfig.applyTo(result)
 
 	turnCount := int(completedTurns.Load())
 	if relayExit == nil {

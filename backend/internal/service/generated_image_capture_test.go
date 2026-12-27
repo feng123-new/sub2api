@@ -169,7 +169,7 @@ func TestGeneratedImageCaptureGeminiNativeJSONPreservesClientPayload(t *testing.
 	svc := &GeminiMessagesCompatService{generatedImageService: recorder}
 	payload := `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aGVsbG8="}}]},"finishReason":"STOP"}]}`
 	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload))}
-	_, err := svc.handleNativeNonStreamingResponse(c, response, false, &Account{ID: 78}, "upstream-id")
+	_, err := svc.handleNativeNonStreamingResponse(c, response, false, &Account{ID: 78}, "upstream-id", nil)
 	require.NoError(t, err)
 	require.JSONEq(t, payload, rec.Body.String())
 	require.Len(t, recorder.payloads, 1)
@@ -212,7 +212,7 @@ func TestGeneratedImageCaptureGeminiNativeSSEWaitsForTerminal(t *testing.T) {
 	payload := `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"aGVsbG8="}}]}}]}`
 	stream := "data: " + payload + "\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"
 	response := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}
-	_, err := svc.handleNativeStreamingResponse(c, response, time.Now(), false, &Account{ID: 78}, "upstream-id")
+	_, err := svc.handleNativeStreamingResponse(c, response, time.Now(), false, &Account{ID: 78}, "upstream-id", nil)
 	require.NoError(t, err)
 	require.Equal(t, stream, rec.Body.String())
 	require.Len(t, images.payloads, 1)
@@ -221,7 +221,7 @@ func TestGeneratedImageCaptureGeminiNativeSSEWaitsForTerminal(t *testing.T) {
 	c2, _ := generatedImageCaptureContext("/v1beta/models/gemini-image:streamGenerateContent")
 	failedStream := "data: " + payload + "\n\ndata: {\"error\":{\"code\":400,\"status\":\"INVALID_ARGUMENT\",\"message\":\"blocked\"}}\n\n"
 	response.Body = io.NopCloser(strings.NewReader(failedStream))
-	_, err = svc.handleNativeStreamingResponse(c2, response, time.Now(), false, &Account{ID: 78}, "upstream-id")
+	_, err = svc.handleNativeStreamingResponse(c2, response, time.Now(), false, &Account{ID: 78}, "upstream-id", nil)
 	require.NoError(t, err)
 	require.Len(t, images.payloads, 1, "failed stream must not archive previous image chunk")
 }
